@@ -118,7 +118,7 @@ export function renderCockpitTelemetry({
     }
   } else {
     const rUpper = String(risk).toUpperCase();
-    if (["EMERGENCY", "AEB", "KHAN CAP", "PHANH"].some((k) => rUpper.includes(k))) {
+    if (["EMERGENCY", "KHAN CAP", "PHANH"].some((k) => rUpper.includes(k))) {
       riskColor = "#dc2626";
       riskBadge = "🚨 CRITICAL ALERT";
       riskBarColor = "#dc2626";

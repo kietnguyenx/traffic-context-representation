@@ -105,7 +105,8 @@ async def stream_video_analysis(
     effective_total = max(1, (total_frames + frame_stride - 1) // frame_stride)
 
     has_cuda = bool(getattr(pipeline, "has_cuda", False))
-    det_step = 3 if has_cuda else 4
+    # Nhịp chẵn (0, 2, 4...) cho YOLO + nhịp lẻ (1, 7, 13...) cho SegFormer -> KHÔNG BAO GIỜ đụng độ cùng frame, box mượt gấp đôi!
+    det_step = 2 if has_cuda else 4
     seg_step = 6 if has_cuda else 8
 
     out_processed_path = os.path.join(
@@ -115,7 +116,8 @@ async def stream_video_analysis(
 
     raw_queue: queue.Queue = queue.Queue(maxsize=24)
     writer_queue: queue.Queue = queue.Queue(maxsize=32)
-    out_stream_queue: asyncio.Queue = asyncio.Queue(maxsize=6)
+    encode_queue: queue.Queue = queue.Queue(maxsize=2)
+    out_stream_queue: asyncio.Queue = asyncio.Queue(maxsize=3)
 
     def _enqueue_async(item: Any) -> None:
         """Đẩy gói dữ liệu từ worker thread sang asyncio loop an toàn (drop frame cũ nếu client chậm)"""
@@ -173,6 +175,17 @@ async def stream_video_analysis(
             if video_writer.isOpened():
                 video_writer.release()
 
+    def _encoder_thread():
+        """Luồng riêng nén JPEG chất lượng 74 để không bao giờ làm khựng luồng suy luận GPU"""
+        encode_params = [int(cv2.IMWRITE_JPEG_QUALITY), 74]
+        while True:
+            frame_to_enc = encode_queue.get()
+            if frame_to_enc is None:
+                break
+            ok_enc, jpeg_buf = cv2.imencode(".jpg", frame_to_enc, encode_params)
+            if ok_enc:
+                _enqueue_async(("frame", jpeg_buf.tobytes()))
+
     def _inference_worker():
         accumulator = TripTelemetryAccumulator(target_h=target_h, out_fps=out_fps)
         idx = 0
@@ -213,17 +226,21 @@ async def stream_video_analysis(
 
                     telemetry_pkt = accumulator.record_frame(log)
 
-                    # Đẩy binary JPEG (nhanh gấp 3x base64, tối đa ~30 FPS mượt mà)
+                    # Đẩy frame sang luồng nén JPEG bất đồng bộ (tối đa ~60 FPS, drop frame cũ nếu mạng/trình duyệt chưa kịp)
                     now_t = time.time()
-                    if (now_t - last_frame_sent_t >= 0.032) or (idx + 1 >= effective_total):
-                        ok_enc, jpeg_buf = cv2.imencode(
-                            ".jpg", ann_f, [int(cv2.IMWRITE_JPEG_QUALITY), 80]
-                        )
-                        if ok_enc:
-                            _enqueue_async(("frame", jpeg_buf.tobytes()))
+                    if (now_t - last_frame_sent_t >= 0.016) or (idx + 1 >= effective_total):
+                        if encode_queue.full():
+                            try:
+                                encode_queue.get_nowait()
+                            except queue.Empty:
+                                pass
+                        try:
+                            encode_queue.put_nowait(ann_f)
                             last_frame_sent_t = now_t
+                        except queue.Full:
+                            pass
 
-                    # Đẩy Telemetry & Progress mỗi 6 frames (~5 lần/giây mượt mà) và JSON Log mỗi 12 frames
+                    # Đẩy Telemetry mỗi 6 frames và JSON Log mỗi 18 frames (giảm tải DOM reflow trình duyệt)
                     if idx % 6 == 0 or (idx + 1 >= effective_total):
                         payload: Dict[str, Any] = {
                             "type": "telemetry",
@@ -232,19 +249,26 @@ async def stream_video_analysis(
                             "out_fps": out_fps,
                             "telemetry": telemetry_pkt,
                         }
-                        if idx % 12 == 0 or (idx + 1 >= effective_total):
+                        if idx % 18 == 0 or (idx + 1 >= effective_total):
                             payload["context_log"] = format_context_log_en(log)
                         _enqueue_async(("json", payload))
 
                     idx += 1
             finally:
                 writer_queue.put(None)
+                while encode_queue.full():
+                    try:
+                        encode_queue.get_nowait()
+                    except queue.Empty:
+                        break
+                encode_queue.put(None)
 
         if state.cancel_event.is_set():
             _enqueue_async(("done", {"type": "cancelled"}))
             return
 
         writer_t.join(timeout=15.0)
+        encoder_t.join(timeout=5.0)
         conclusion_payload = accumulator.build_conclusion(analyzed_count=idx)
         state.set_analyzed_video(out_processed_path, conclusion_payload)
         _enqueue_async(
@@ -260,9 +284,11 @@ async def stream_video_analysis(
 
     reader_t = threading.Thread(target=_reader_thread, daemon=True)
     writer_t = threading.Thread(target=_writer_thread, daemon=True)
+    encoder_t = threading.Thread(target=_encoder_thread, daemon=True)
     worker_t = threading.Thread(target=_inference_worker, daemon=True)
     reader_t.start()
     writer_t.start()
+    encoder_t.start()
     worker_t.start()
 
     try:

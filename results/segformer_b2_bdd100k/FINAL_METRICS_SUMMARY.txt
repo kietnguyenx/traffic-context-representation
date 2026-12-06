@@ -1,17 +1,19 @@
-==================================================================
-📊 SEGFORMER-B2 STAGE-2 MAX-PING (896x504, Lovasz+Dice+CE+EMA):
-  • Pixel Accuracy  : 96.29%
-  • mIoU (3-class)  : 74.22%
-  • Mean Dice       : 82.74%
-  • Drivable IoU    : 85.27% (Dice: 92.05%)
-  • Lane IoU        : 40.73% (Dice: 57.89%)
-  • Lane Prec / Rec : 43.60% / 86.09%
-------------------------------------------------------------------
-🏆 SEGFORMER-B2 STAGE-2 + FLIP-TTA (Chấm điểm cực hạn):
-  • Pixel Accuracy  : 96.34%
-  • mIoU (3-class)  : 74.37%
-  • Mean Dice       : 82.86%
-  • Drivable IoU    : 85.50% (Dice: 92.18%)
-  • Lane IoU        : 40.91% (Dice: 58.06%)
+========================================================================
+📊 SEGFORMER-B2 STAGE-3 CALIBRATED (960x544, Bias=(0.1, -1.4)):
+  • Pixel Accuracy  : 96.84%
+  • mIoU (3-class)  : 76.30%
+  • Mean Dice       : 84.56%
+  • Background IoU  : 96.99%
+  • Drivable IoU    : 86.58% (Dice: 92.81%)
+  • Lane IoU        : 45.34% (Dice: 62.40%)
+  • Lane Prec / Rec : 52.67% / 76.53%
+------------------------------------------------------------------------
+🏆 SEGFORMER-B2 STAGE-3 + MULTI-SCALE FLIP TTA (Trần cực hạn):
+  • Pixel Accuracy  : 96.89%
+  • mIoU (3-class)  : 76.58%
+  • Mean Dice       : 84.79%
+  • Drivable IoU    : 86.74% (Dice: 92.90%)
+  • Lane IoU        : 45.98% (Dice: 62.99%)
+  • Lane Prec / Rec : 53.59% / 76.39%
   • File size       : 104.48 MB (/kaggle/working/FINAL_EXPORT/segformer_best.pth)
-==================================================================
+========================================================================

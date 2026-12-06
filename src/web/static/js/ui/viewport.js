@@ -16,8 +16,11 @@ const progressFill = document.getElementById("progress-fill");
 const progressMeta = document.getElementById("progress-meta");
 
 let currentBlobUrl = null;
+let pendingBlob = null;
+let isDecodingFrame = false;
 
 function revokeBlobUrl() {
+  pendingBlob = null;
   if (currentBlobUrl) {
     URL.revokeObjectURL(currentBlobUrl);
     currentBlobUrl = null;
@@ -74,19 +77,53 @@ export function showPosterPreview(posterB64) {
   hideProgress();
 }
 
-export function renderLiveFrameBlob(blob) {
-  const nextUrl = URL.createObjectURL(blob);
-  standbyEl.classList.add("is-hidden");
-  videoPlayer.classList.add("is-hidden");
-  liveImg.classList.remove("is-hidden");
+function flushNextFrame() {
+  if (isDecodingFrame || !pendingBlob) return;
+  const blobToRender = pendingBlob;
+  pendingBlob = null;
+  isDecodingFrame = true;
 
-  const prevUrl = currentBlobUrl;
-  currentBlobUrl = nextUrl;
-  liveImg.src = nextUrl;
+  const nextUrl = URL.createObjectURL(blobToRender);
+  const decoder = new Image();
+  decoder.src = nextUrl;
 
-  if (prevUrl) {
-    URL.revokeObjectURL(prevUrl);
+  const paintFrame = () => {
+    window.requestAnimationFrame(() => {
+      standbyEl.classList.add("is-hidden");
+      videoPlayer.classList.add("is-hidden");
+      liveImg.classList.remove("is-hidden");
+
+      const prevUrl = currentBlobUrl;
+      currentBlobUrl = nextUrl;
+      liveImg.src = nextUrl;
+
+      if (prevUrl) {
+        URL.revokeObjectURL(prevUrl);
+      }
+      isDecodingFrame = false;
+      if (pendingBlob) flushNextFrame();
+    });
+  };
+
+  if (typeof decoder.decode === "function") {
+    decoder.decode().then(paintFrame).catch(() => {
+      URL.revokeObjectURL(nextUrl);
+      isDecodingFrame = false;
+      if (pendingBlob) flushNextFrame();
+    });
+  } else {
+    decoder.onload = paintFrame;
+    decoder.onerror = () => {
+      URL.revokeObjectURL(nextUrl);
+      isDecodingFrame = false;
+      if (pendingBlob) flushNextFrame();
+    };
   }
+}
+
+export function renderLiveFrameBlob(blob) {
+  pendingBlob = blob;
+  flushNextFrame();
 }
 
 export function showAnalyzedVideoPlayer(videoUrl) {

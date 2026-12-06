@@ -41,7 +41,7 @@ class ADASVisualizer:
                          show_masks=True, show_lanes=True, show_boxes=True, 
                          show_graph=True, show_hud=True):
         """
-        Vẽ trực quan hóa phong cách HUD ADAS Cockpit chuẩn Quốc tế SAE J2395:
+        Vẽ trực quan hóa HUD ngữ cảnh giao thông 4 màu ngữ nghĩa:
         - SegFormer Drivable Area: Lớp phủ Emerald Green bán trong suốt (32% opacity)
         - SegFormer Lane Markings: Vạch kẻ làn Ice-Cyan bán trong suốt (58% opacity, không đè bệt mặt đường)
         - Context Reasoning Graph: Chỉ khóa tia thông minh tới Lead Vehicle & mục tiêu có rủi ro (chống rối mạng nhện)
@@ -159,7 +159,7 @@ class ADASVisualizer:
                     line_thick = 1 if not is_lead else 2
                 cv2.line(annotated, ego_origin, target_pt, line_color, line_thick, cv2.LINE_AA)
 
-        # 4. YOLO Bounding Boxes & Nhãn Ngữ Cảnh Chuẩn 4 Màu Quốc Tế SAE J2395
+        # 4. YOLO Bounding Boxes & Nhãn Ngữ Cảnh 4 Màu Ngữ Nghĩa
         if show_boxes and render_objs:
             is_fhd = (w >= 1600)
             placed_label_rects = []

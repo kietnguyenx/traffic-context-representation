@@ -1,18 +1,21 @@
-# Pre-trained Model Weights
+# Pre-trained Model Weights (Model Zoo)
 
-Thư mục lưu trữ các tệp trọng số mô hình học sâu phục vụ hệ thống nhận thức đa nhiệm (Multi-task Perception):
+Thư mục lưu trữ trọng số đã huấn luyện cho hai nhánh nhận thức cốt lõi của hệ thống **Traffic Context Representation**:
 
-| Mô hình | Tệp trọng số | Kiến trúc | Tác vụ & Lớp đối tượng |
-| :--- | :--- | :--- | :--- |
-| **YOLOv12** | `yolo_best.pt` | YOLOv12-L (Area Attention) + ByteTrack | Phát hiện & bám vết 3 lớp: `Vehicle`, `Pedestrian`, `Traffic Light` |
-| **SegFormer** | `segformer_best.pth` | MiT-B2 Transformer | Phân đoạn ngữ nghĩa mặt đường: `Drivable Area`, `Lane Markings` |
+| Mô hình | Tệp trọng số | Kiến trúc | Dung lượng | Chỉ số kiểm định chính |
+| :--- | :--- | :--- | :---: | :--- |
+| **Object Detection** | `yolo_best.pt` | `YOLOv12-L` + `ByteTrack` | `51.15 MB` | **`74.54% mAP@50`** \| `38.97% mAP@50:95` \| `P: 78.31%` \| `R: 67.61%` |
+| **Semantic Segmentation** | `segformer_best.pth` | `SegFormer-B2` (`MiT-B2`) | `104.48 MB` | **`76.58% mIoU`** (`76.30%` single-scale) \| **`84.79% Dice`** \| **`96.89% PA`** |
 
 ---
 
-### Hướng Dẫn Sử Dụng (Quickstart)
+### Hướng Dẫn Đặt Tệp Trọng Số
 
-1. Tải hoặc đặt 2 tệp trọng số đã huấn luyện vào thư mục này:
+1. Sao chép 2 tệp trọng số vào đúng đường dẫn:
    - `weights/yolo_best.pt`
    - `weights/segformer_best.pth`
-2. Hệ thống [`DrivingPerceptionPipeline`](../src/pipeline.py) sẽ tự động nạp các tệp này khi khởi động ứng dụng Web Dashboard.
-3. Nếu chưa có trọng số thực tế, hệ thống hỗ trợ cơ chế tự sinh dữ liệu giả lập (**Synthetic Fallback**) để kiểm thử luồng giao diện mà không bị dừng đột ngột.
+2. Khởi chạy máy chủ Web Dashboard:
+   ```powershell
+   python src/web_server.py
+   ```
+   Module [`DrivingPerceptionPipeline`](../src/pipeline.py) sẽ tự động phát hiện GPU CUDA (chế độ `FP16`) và nạp đồng thời cả hai mô hình khi khởi động.

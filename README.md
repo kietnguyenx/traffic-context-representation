@@ -1,151 +1,191 @@
 # Traffic Context Representation System
 
-Hệ thống nhận thức đa nhiệm (Multi-task Perception) và biểu diễn ngữ cảnh giao thông thời gian thực trên video hành trình, phục vụ nghiên cứu Hệ thống Hỗ trợ Lái xe Nâng cao (ADAS).
+Hệ thống nhận thức đa nhiệm (**Multi-Task Perception**) và biểu diễn ngữ cảnh giao thông thời gian thực (**Real-Time Traffic Context Representation**) trên video hành trình, tích hợp phát hiện – bám vết đa đối tượng, phân đoạn ngữ nghĩa mặt đường – vạch phân làn, nhận diện điều kiện thời tiết/ánh sáng và suy luận cảnh báo an toàn trên giao diện Web Dashboard tốc độ cao.
 
-Dự án: *"Phát triển mô hình học sâu đa nhiệm nhận diện và biểu diễn ngữ cảnh các nhân tố ảnh hưởng đến hoạt động giao thông trong video hành trình"*.
+> **Đề tài:** *"Phát triển mô hình học sâu đa nhiệm nhận diện và biểu diễn ngữ cảnh các nhân tố ảnh hưởng đến hoạt động giao thông trong video hành trình"*.
 
 ---
 
 ## 1. Kiến Trúc Hệ Thống (System Architecture)
 
-Hệ thống xử lý tuần tự trên từng khung hình video theo luồng sau:
+Hệ thống vận hành theo kiến trúc **Decoupled Multi-Task Perception** kết hợp điều phối đan xen khung hình (**Interleaved Frame Scheduling**) và luồng xử lý bất đồng bộ 3 luồng (**Async Reader / GPU Inference / H.264 Writer + Binary WebSocket**):
 
-```
-Raw Video Frame (Dashcam)
+```text
+Dashcam Video Stream (FullHD / 4K)
        │
-       ├──► [YOLOv12 + ByteTrack]  ────► Bounding Boxes, Class ID, Track ID
+       ├──► [YOLOv12-L + ByteTrack (FP16)] ──► Bounding Boxes, Class ID, Track ID
+       │        (Vehicle, Pedestrian, Traffic Light + HSV Signal State)
        │
-       ├──► [SegFormer]            ────► Drivable Area Mask, Lane Markings Mask
+       ├──► [SegFormer-B2 (MiT-B2, FP16)]  ──► Drivable Area Mask & Lane Marking Mask
+       │
+       ├──► [Optical Environment Sensor]   ──► Weather, Lighting & Lens Clarity
        │
        ▼
-[Traffic Context Engine]          ────► Làn xe, Cự ly, TTC, Phân cấp rủi ro
+[Spatio-Temporal Traffic Context Engine]
+  • Ground-Contact Lane Localization (Ego / Left / Right / Off-Road)
+  • Drivable Corridor Verification & EMA Trajectory Smoothing
+  • Relative Distance (Near / Mid / Far) & Smoothed Relative TTC
+  • Multi-Level Risk Assessment & Safety Alerts (FCW / PCW / Signal / Weather)
        │
        ▼
-[ADAS Cockpit Visualizer]         ────► Streamlit Dashboard / Rendered MP4 Video
+[FastAPI + Binary WebSocket Dashboard (Port 8501)]
+  • 4-Color Semantic HUD Video Stream + Exported Annotated MP4
+  • Real-Time Telemetry Gauges & Structured English Context JSON Inspector
 ```
-
-- **Object Detection & Tracking:** YOLOv12 phát hiện 3 lớp đối tượng (`Vehicle`, `Pedestrian`, `Traffic Light`); ByteTrack duy trì định danh (ID) vật thể qua chuỗi khung hình.
-- **Semantic Segmentation:** SegFormer phân đoạn điểm ảnh cho lòng đường (`Drivable Area`) và vạch phân làn (`Lane Markings`).
-- **Traffic Context Representation Engine:** Module suy luận không gian xác định vị trí làn xe, kiểm tra vùng an toàn, ước lượng khoảng cách tương đối, tính toán thời gian tới va chạm (Time-To-Collision - TTC) và kích hoạt cảnh báo nguy cơ (FCW, PCW).
 
 ---
 
-## 2. Cấu Trúc Thư Mục (Repository Structure)
+## 2. Kết Quả Thực Nghiệm (Quantitative Benchmarks)
 
-```
+### 2.1. Phát hiện đối tượng — `YOLOv12-Large`
+- **Tập dữ liệu huấn luyện:** Hợp nhất **BDD100K** + **nuScenes** + **MS COCO 2017 (*Traffic Subset*)**, chuẩn hóa đồng nhất về 3 lớp mục tiêu (`0: Vehicle`, `1: Pedestrian`, `2: Traffic Light`).
+- **Tập kiểm định (Validation):** **10,000+ khung hình chuẩn** từ tập Validation chính thức của **BDD100K + nuScenes**.
+
+| Giai đoạn huấn luyện | Cấu hình chính | Precision | Recall | mAP@50 | mAP@50:95 |
+| :--- | :--- | :---: | :---: | :---: | :---: |
+| **Stage 1** | Joint Fine-tuning (`800px`) | `74.10%` | `59.37%` | `65.84%` | `32.72%` |
+| **Stage 2** | Full `/100k/` Priority + `2× Moto` (`800/960px`) | `77.70%` | `65.81%` | `72.57%` | `37.57%` |
+| **Stage 3** | High-Res `960px` + Traffic Light Booster | `78.28%` | `67.01%` | `74.15%` | `38.66%` |
+| **Stage 4 (Final)** | **HD No-Mosaic Polish (`1088px`, `51.15 MB`)** | **`78.31%`** | **`67.61%`** | **`74.54%`** | **`38.97%`** |
+
+- **Độ chính xác chi tiết từng lớp (`AP@50`):** `Vehicle`: **`83.60%`** | `Traffic Light`: **`70.28%`** | `Pedestrian`: **`69.36%`**.
+
+<p align="center">
+  <img src="results/yolo12l_joint_bdd_nuscenes/results.png" width="56%" alt="YOLOv12-L Training Curves" />
+  <img src="results/yolo12l_joint_bdd_nuscenes/BoxPR_curve.png" width="41%" alt="YOLOv12-L PR Curve" />
+</p>
+
+---
+
+### 2.2. Phân đoạn ngữ nghĩa — `SegFormer-B2 (MiT-B2)`
+- **Tập dữ liệu huấn luyện:** **70,000 ảnh BDD100K** (khởi tạo từ trọng số `Cityscapes 1024×1024`, tối ưu bằng hàm mất mát kết hợp **Asymmetric Tversky + Lovász-Softmax IoU + Weighted Cross-Entropy + Model EMA** và hiệu chuẩn ngưỡng **Bayes Classifier-Bias Calibration**).
+- **Tập kiểm định (Strict Standard Evaluation):** **2,000 ảnh BDD100K Validation** (đo trực tiếp trên mặt nạ chuẩn, không hậu xử lý làm dày giả tạo):
+
+| Giai đoạn huấn luyện | Độ phân giải | Pixel Acc (PA) | Drivable IoU / Dice | Lane IoU / Dice | Mean IoU (`mIoU`) | Mean Dice |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Stage 1** | `768×432` | `95.81%` | `83.33% / 90.91%` | `40.21% / 57.36%` | `73.23%` | `82.10%` |
+| **Stage 2** | `896×504` | `96.34%` | `85.50% / 92.18%` | `40.91% / 58.06%` | `74.37%` | `82.86%` |
+| **Stage 3 (Single-Scale)** | `960×544` | **`96.84%`** | **`86.58% / 92.81%`** | **`45.34% / 62.40%`** | **`76.30%`** | **`84.56%`** |
+| **Stage 3 (+ Multi-Scale TTA)** | `960×544` | **`96.89%`** | **`86.74% / 92.90%`** | **`45.98% / 62.99%`** | **`76.58%`** | **`84.79%`** |
+
+<p align="center">
+  <img src="results/segformer_b2_bdd100k/training_curves.png" width="95%" alt="SegFormer-B2 Training Curves" />
+</p>
+
+---
+
+## 3. Cấu Trúc Mã Nguồn (Repository Structure)
+
+```text
 traffic-context-representation/
-├── README.md                       # Tài liệu kỹ thuật dự án
-├── weights/                        # Thư mục lưu trữ trọng số mô hình
-│   ├── .gitkeep                    # Giữ thư mục trên Git
-│   ├── README.md                   # Bảng thông số trọng số mô hình (Model Zoo)
-│   ├── yolo_best.pt                # Checkpoint YOLOv12 đã huấn luyện
-│   └── segformer_best.pth          # Checkpoint SegFormer đã huấn luyện
-└── src/                            # Mã nguồn chính của hệ thống (Clean Architecture)
-    ├── app.py                      # Ứng dụng Web Dashboard (Streamlit Controller)
-    ├── ui_components.py            # Thành phần giao diện HTML/JS độc lập
-    ├── pipeline.py                 # Điều phối luồng nhận thức AI đa nhiệm
-    ├── context_engine.py           # Module suy luận ngữ cảnh giao thông (Core Logic)
-    ├── evaluate_context.py         # Kiểm chuẩn định lượng và thí nghiệm bóc tách (Ablation)
-    ├── test_context_engine.py      # Unit test kiểm thử độc lập module ngữ cảnh
-    ├── requirements.txt            # Danh sách thư viện phụ thuộc
-    ├── context_evaluation_results.json # Kết quả kiểm chuẩn định lượng
-    ├── assets/                     # Định dạng phong cách giao diện
-    │   └── style.css               # Bộ stylesheet Clean Cyber-Tech (Light Luxury)
-    ├── configs/                    # Cấu hình dữ liệu (data.yaml)
-    ├── datasets/                   # Scripts tiền xử lý và ánh xạ nhãn BDD100K/nuScenes
-    └── utils/                      # Tiện ích bổ trợ
-        ├── label_mapper.py         # Chuẩn hóa nhãn lớp (Vehicle, Pedestrian, Traffic Light)
-        ├── segformer_loader.py     # Nạp trọng số SegFormer FP16 tối ưu phần cứng
-        └── visualizer.py           # Đồ họa trực quan hóa ADAS Cockpit & Spatial Graph
+├── Dockerfile                          # Đóng gói container chạy FastAPI Web Server
+├── docker-compose.yml                  # Cấu hình triển khai nhanh bằng Docker Compose
+├── README.md                           # Tài liệu kỹ thuật tổng quan dự án
+├── results/                            # Bảng số liệu CSV, cấu hình & biểu đồ thực nghiệm
+│   ├── yolo12l_joint_bdd_nuscenes/     # Kết quả huấn luyện & PR/F1/Confusion Matrix YOLOv12-L
+│   └── segformer_b2_bdd100k/           # Kết quả huấn luyện & đường cong hội tụ SegFormer-B2
+├── weights/                            # Thư mục đặt trọng số mô hình (.pt / .pth)
+│   └── README.md                       # Thông tin chi tiết Model Zoo & hướng dẫn đặt weight
+└── src/
+    ├── web_server.py                   # Entry-point khởi chạy FastAPI Server (cổng 8501)
+    ├── pipeline.py                     # Điều phối đa nhiệm YOLOv12-L + ByteTrack + SegFormer-B2
+    ├── context_engine.py               # Bộ suy luận ngữ cảnh không-thời gian & thời tiết quang học
+    ├── requirements.txt                # Danh sách thư viện Python phụ thuộc
+    ├── configs/
+    │   └── data.yaml                   # Cấu hình 3 lớp đối tượng chuẩn hóa
+    ├── datasets/                       # Bộ công cụ chuẩn hóa dữ liệu BDD100K & nuScenes
+    ├── training/                       # Notebooks huấn luyện đa giai đoạn trên GPU T4 × 2
+    ├── utils/
+    │   ├── label_mapper.py             # Ánh xạ không gian nhãn thống nhất
+    │   ├── segformer_loader.py         # Bộ nạp trọng số & suy luận SegFormer FP16 trên GPU
+    │   └── visualizer.py               # Kết xuất đồ họa HUD 4 màu ngữ nghĩa trực quan
+    └── web/                            # Kiến trúc Modular Web Backend (FastAPI) & Frontend (ES6)
+        ├── app_factory.py              # Khởi tạo ứng dụng FastAPI & định tuyến tĩnh
+        ├── state.py                    # Quản lý trạng thái phiên làm việc an toàn đa luồng
+        ├── telemetry_service.py        # Chuẩn hóa Telemetry & Context JSON tiếng Anh thời gian thực
+        ├── video_processor.py          # Luồng đọc/suy luận GPU/ghi video MP4 & WebSocket nhị phân
+        ├── routes/                     # REST API (/api/*) & WebSocket (/ws/analyze)
+        └── static/                     # Giao diện HTML5, 6 module CSS3 & 10 module ES6 JavaScript
 ```
 
 ---
 
-## 3. Cài Đặt Môi Trường (Installation)
+## 4. Cài Đặt & Vận Hành (Quickstart)
 
-Yêu cầu môi trường Python >= 3.9 (khuyến nghị Python 3.10 hoặc 3.11).
+### 4.1. Yêu cầu hệ thống
+- **Python:** `3.10+` (khuyến nghị chạy cùng GPU NVIDIA hỗ trợ CUDA để đạt tốc độ thời gian thực `~26–30 FPS`).
+- Đặt 2 tệp trọng số đã huấn luyện vào thư mục `weights/`:
+  - `weights/yolo_best.pt` (`YOLOv12-L`, `51.15 MB`)
+  - `weights/segformer_best.pth` (`SegFormer-B2`, `104.48 MB`)
 
-```bash
-# Khởi tạo và kích hoạt virtual environment
-python -m venv venv
+### 4.2. Cài đặt môi trường
+```powershell
+# Tạo và kích hoạt môi trường ảo (Windows PowerShell)
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
 
-# Kích hoạt trên Windows:
-venv\Scripts\activate
-# Kích hoạt trên Linux / macOS:
-# source venv/bin/activate
-
-# Cài đặt các thư viện phụ thuộc
+# Cài đặt các gói phụ thuộc
 pip install -r src/requirements.txt
 ```
 
----
-
-## 4. Hướng Dẫn Vận Hành (Execution Guide)
-
-### 4.1. Khởi chạy Web Dashboard (Streamlit)
-```bash
-streamlit run src/app.py --server.port 8501
+### 4.3. Khởi chạy Web Dashboard
+```powershell
+python src/web_server.py
 ```
-- Truy cập giao diện tại: `http://localhost:8501`
-- Hỗ trợ tải trực tiếp video định dạng `.mp4`, `.avi`, `.mov` hoặc chạy kịch bản mô phỏng có sẵn.
+Mở trình duyệt truy cập: **`http://localhost:8501`**
+- Tải lên video hành trình (`.mp4`, `.avi`, `.mov`, `.mkv`), bật/tắt trực tiếp từng lớp nhận thức (*Bounding Boxes, Drivable Area, Lane Markings, Spatial Links*), theo dõi đồng hồ Telemetry, kiểm tra Context JSON từng khung hình và tải xuống video MP4 đã kết xuất.
 
-### 4.2. Kiểm thử độc lập (Unit Test)
-Kiểm tra nhanh tính đúng đắn của logic tính toán TTC, phân làn và kiểm tra vùng đường:
-```bash
-python src/test_context_engine.py
-```
-
-### 4.3. Đánh giá định lượng & Thí nghiệm bóc tách (Evaluation & Ablation)
-Đo lường độ chính xác trên 60 frame chuẩn và kiểm tra độ bền vững khi mặt nạ phân đoạn bị nhiễu:
-```bash
-python src/evaluate_context.py
-```
-Kết quả đo đạc được xuất ra console và lưu tại `src/context_evaluation_results.json`.
-
-### 4.4. Phân tích & Xuất Video Trực Tiếp
-Ứng dụng Web Dashboard tự động kết xuất video MP4 chất lượng cao đã gắn nhãn bounding box và telemetry HUD thời gian thực ngay sau khi hoàn tất quá trình phân tích video tải lên.
-
-### 4.5. Triển khai bằng Docker
+### 4.4. Chạy bằng Docker
 ```bash
 docker compose up --build
 ```
 
 ---
 
-## 5. Đặc Tả Dữ Liệu Ngữ Cảnh Đầu Ra (Output Schema)
+## 5. Đặc Tả Biểu Diễn Ngữ Cảnh Đầu Ra (Context JSON Schema)
 
-Dữ liệu trả về từ `TrafficContextEngine.process_frame()` tuân theo cấu trúc JSON chuẩn hóa:
+Mỗi khung hình được chuẩn hóa thành đối tượng JSON có cấu trúc phục vụ trực tiếp cho các tác vụ giám sát và hỗ trợ lái xe:
 
 ```json
 {
-  "frame": 0,
-  "weather": "Nang rao",
+  "frame": 120,
+  "weather": "Clear / Dry Road",
+  "environment": {
+    "weather": "Clear / Dry Road",
+    "camera_status": "Clear & Sharp",
+    "lighting": "Daytime",
+    "safety_margin": "Relative TTC Threshold 1.8s"
+  },
   "summary": {
-    "total_vehicles": 1,
-    "total_pedestrians": 0,
+    "total_vehicles": 4,
+    "total_pedestrians": 1,
     "pedestrians_on_road": 0,
     "traffic_light_ahead": true,
-    "traffic_light_distance": "Gan",
-    "risk_level": "Nguy hiem",
-    "active_warnings_count": 1,
-    "fps": 30.0
+    "traffic_light_color": "Green",
+    "traffic_light_distance": "Mid",
+    "lane_change_caution": false,
+    "critical_alert": false,
+    "risk_level": "SAFE",
+    "active_warnings_count": 1
   },
   "warnings": [
-    "CANH BAO VA CHAM (FCW): Xe #1 nguy co cao (TTC: 1.4s, Lan: Lan giua)"
+    "🟢 GREEN SIGNAL: Clear passage ahead."
   ],
   "objects": [
     {
-      "id": 1,
+      "id": 3,
       "class": "Vehicle",
-      "bbox": [250, 220, 390, 350],
-      "lane_position": "Lan giua",
-      "distance": "Gan",
+      "bbox": [540, 310, 720, 490],
+      "lane_position": "Ego Lane",
+      "distance": "Mid",
       "in_drivable": true,
-      "ttc": 1.4,
-      "risk_level": "Cao",
-      "description": "[Vehicle #1] | Lan: Lan giua | K/c: Gan | Trong duong: Co | TTC: 1.4s"
+      "lane_entering": false,
+      "traffic_light_color": null,
+      "relative_ttc": 4.2,
+      "risk_level": "Low",
+      "motion_state": "Steady Cruise",
+      "description": "[Vehicle #3] | Lane: Ego Lane | Dist: Mid | On Road: Yes | Rel. TTC: 4.2s | Risk: Low"
     }
   ]
 }
 ```
-

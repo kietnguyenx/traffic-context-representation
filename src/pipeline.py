@@ -57,11 +57,16 @@ class DrivingPerceptionPipeline:
         self.use_mock_segmentation = False
         self.last_masks = None
         self.last_detections = None
+        self._smooth_boxes = {}
         self.ema_fps = float(fps)
         self.visualizer = ADASVisualizer()
         try:
             import torch
             self.has_cuda = torch.cuda.is_available()
+            if self.has_cuda:
+                torch.backends.cudnn.benchmark = True
+                torch.backends.cuda.matmul.allow_tf32 = True
+                torch.backends.cudnn.allow_tf32 = True
         except Exception:
             self.has_cuda = False
         self.device_target = 0 if self.has_cuda else "cpu"
@@ -162,6 +167,7 @@ class DrivingPerceptionPipeline:
         self.engine = TrafficContextEngine(fps=self.fps)
         self.last_masks = None
         self.last_detections = None
+        self._smooth_boxes.clear()
         self.ema_fps = float(self.fps)
         self._buffer_shape = None
         if self.yolo_model is not None and getattr(self.yolo_model, "predictor", None) is not None:
@@ -183,12 +189,11 @@ class DrivingPerceptionPipeline:
             try:
                 h_orig, w_orig = frame.shape[:2]
                 
-                # Tối ưu hóa cho mọi video 4K/FullHD: Lưới 800x480 (16:9 chia hết cho 32, khớp chuẩn train 800px + FP16 giữ nguyên FPS)
-                det_w, det_h = 800, 480
+                # Tối ưu hóa cho mọi video 4K/FullHD: Lưới 768x448 (16:9 chia hết cho 32, sắc nét & tốc độ cao trên GPU)
+                det_w, det_h = 768, 448
                 f_det = cv2.resize(frame, (det_w, det_h), interpolation=cv2.INTER_LINEAR)
                 scale_x = w_orig / float(det_w)
                 scale_y = h_orig / float(det_h)
-                use_half = (self.device_target == "cuda")
 
                 results = self.yolo_model.track(
                     f_det,
@@ -197,7 +202,6 @@ class DrivingPerceptionPipeline:
                     conf=0.25,
                     iou=0.55,
                     agnostic_nms=True,
-                    half=use_half,
                     imgsz=(det_h, det_w),
                     verbose=False,
                     device=self.device_target
@@ -254,11 +258,27 @@ class DrivingPerceptionPipeline:
                             if by1 > h_orig * 0.70 or by2 < h_orig * 0.05:
                                 continue
 
+                        # Làm mượt nhẹ 4 cạnh BBox theo track_id (EMA alpha=0.68) giúp khung bám xe êm ru, hết rung viền
+                        tid_int = int(track_id)
+                        if mapped_class != "Traffic Light":
+                            prev_b = self._smooth_boxes.get(tid_int)
+                            if prev_b is not None:
+                                a = 0.68
+                                bx1 = int(a * bx1 + (1.0 - a) * prev_b[0])
+                                by1 = int(a * by1 + (1.0 - a) * prev_b[1])
+                                bx2 = int(a * bx2 + (1.0 - a) * prev_b[2])
+                                by2 = int(a * by2 + (1.0 - a) * prev_b[3])
+                            self._smooth_boxes[tid_int] = (bx1, by1, bx2, by2)
+
                         detections.append({
-                            "id": int(track_id),
+                            "id": tid_int,
                             "class": mapped_class,
                             "bbox": [bx1, by1, bx2, by2]
                         })
+                    # Dọn bộ nhớ cache BBox cho các ID đã rời khỏi khung hình
+                    if len(self._smooth_boxes) > 120:
+                        active_ids = {d["id"] for d in detections}
+                        self._smooth_boxes = {k: v for k, v in self._smooth_boxes.items() if k in active_ids}
             except Exception:
                 detections = []
 
