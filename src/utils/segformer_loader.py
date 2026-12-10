@@ -275,8 +275,8 @@ class SegFormerWrapper:
             return {"drivable": empty, "lane": empty, "lane_core": empty, "raw_pred": None}
 
         try:
-            # Tiền xử lý ảnh tỉ lệ chuẩn 16:9 (512x288 = 147,456 px, bằng đúng số điểm ảnh 384x384 nhưng nét ngang hơn 33% và không méo hình)
-            input_h, input_w = 288, 512
+            # Mở khóa độ phân giải 16:9 (768x432 - gấp 2.25 lần điểm ảnh so với 512x288) khớp chuẩn lưới huấn luyện SegFormer-B2
+            input_h, input_w = 432, 768
             resized = cv2.resize(frame_bgr, (input_w, input_h), interpolation=cv2.INTER_LINEAR)
             rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
 
@@ -290,7 +290,7 @@ class SegFormerWrapper:
                 outputs = self.model(tensor)
                 logits = outputs.logits if hasattr(outputs, "logits") else outputs
 
-                # Nội suy Bilinear mượt trên GPU về đúng lưới 16:9 (512x288) để tái sử dụng ảnh đã resize
+                # Nội suy Bilinear mượt trên GPU về đúng lưới 16:9 (896x504)
                 h_mid, w_mid = input_h, input_w
                 upsampled = F.interpolate(
                     logits,
@@ -301,92 +301,35 @@ class SegFormerWrapper:
                 pred_mid = torch.argmax(upsampled, dim=1).squeeze().to(torch.uint8).cpu().numpy()
 
             if self.num_classes == 3:
-                # Class 1: Drivable Direct, Class 2: Drivable Alternative / Lane Corridor
+                # Class 1: Drivable Area, Class 2: Lane Markings (đã hiệu chuẩn Classifier-Bias từ Stage 3)
                 c1 = (pred_mid == 1)
                 c2 = (pred_mid == 2)
 
-                # 1. Gộp toàn bộ mặt đường xe chạy (Drivable Area) và đóng lỗ hổng
+                # 1. Gộp vùng mặt đường xe chạy (Drivable Area) và đóng mượt khe vạch làn
                 raw_road = ((c1 | c2).astype(np.uint8)) * 255
-                y_cut = int(h_mid * 0.28)
+                y_cut = int(h_mid * 0.24)
                 raw_road[:y_cut, :] = 0
                 road_mid = cv2.morphologyEx(raw_road, cv2.MORPH_CLOSE, self._close_k)
 
-                # Co biên ngang mặt đường vào trong 7px để loại bỏ hoàn toàn dải phân cách bê tông / bó vỉa hai bên mép ngoài
-                k_in = np.ones((3, 13), dtype=np.uint8)
-                valid_road = cv2.erode(road_mid, k_in, iterations=1)
+                # 2. Sử dụng trực tiếp mặt nạ vạch phân làn AI (Class 2) của SegFormer-B2 Stage 3
+                # Giúp nhận diện bền vững cả trong ban đêm, trời mưa, sương mù/tuyết và đường mờ vạch
+                ai_lane_raw = (c2.astype(np.uint8)) * 255
+                ai_lane_raw[:y_cut, :] = 0
 
-                # Vùng chú ý vạch kẻ AI (Class 2) từ SegFormer (dùng để phân biệt vạch phân làn với vạch đi bộ zebra crossing)
-                c2_u8 = (c2.astype(np.uint8)) * 255
-                ai_lane_zone = cv2.dilate(c2_u8, np.ones((9, 19), dtype=np.uint8), iterations=1)
-
-                # 2. Trích xuất vạch kẻ sơn thực tế siêu tốc trên toàn bộ mặt đường hợp lệ (y >= 28%)
-                roi_bgr = resized[y_cut:, :]
-                roi_valid = valid_road[y_cut:, :]
-                roi_ai_lane = ai_lane_zone[y_cut:, :]
-
-                gray_roi = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2GRAY)
-                bg_gray = cv2.blur(gray_roi, (23, 11))
-                diff_white = cv2.subtract(gray_roi, bg_gray)
-
-                # Tương phản kênh Vàng - Xanh siêu tốc ( (R+G)/2 - B )
-                b_ch = roi_bgr[:, :, 0].astype(np.int16)
-                g_ch = roi_bgr[:, :, 1].astype(np.int16)
-                r_ch = roi_bgr[:, :, 2].astype(np.int16)
-                yel_idx = np.clip(((r_ch + g_ch) >> 1) - b_ch, 0, 255).astype(np.uint8)
-                bg_yel = cv2.blur(yel_idx, (23, 11))
-                diff_yellow = cv2.subtract(yel_idx, bg_yel)
-
-                mask_white = (diff_white >= 9) & (gray_roi >= 135)
-                mask_yellow = (diff_yellow >= 6) & (gray_roi >= 95)
-
-                paint_roi = ((mask_white | mask_yellow).astype(np.uint8) * 255)
-                paint_roi = cv2.bitwise_and(paint_roi, roi_valid)
-
-                # 3. Lọc hình học tuyến tính theo phối cảnh (Perspective Geometric Line Filter)
-                contours, _ = cv2.findContours(paint_roi, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-                lane_roi = np.zeros_like(paint_roi)
-                roi_h = float(max(1, roi_bgr.shape[0]))
-                roi_w = float(max(1, roi_bgr.shape[1]))
-
-                for cnt in contours:
-                    area = cv2.contourArea(cnt)
-                    if area < 3.5 or area > 1400.0:
-                        continue
-                    rect = cv2.minAreaRect(cnt)
-                    (cx, cy), (rw, rh), _ = rect
-                    length = max(rw, rh)
-                    if cy > roi_h * 0.42 and length < 6.5:
-                        continue
-                    box_thick = max(1.0, min(rw, rh))
-                    true_thick = max(1.0, area / max(1.0, length))
-                    thickness = min(box_thick, true_thick * 1.35)
-                    aspect = length / thickness
-
-                    x, y, bw, bh = cv2.boundingRect(cnt)
-                    # Loại bỏ triệt để mảng lóa ngang ở ngã tư, vạch dừng ngang, vạch zebra và phản chiếu nắp capo ở mọi độ cao
-                    if (bw > bh * 1.85 and bh < 24) or (bw > bh * 2.15) or (bw > roi_w * 0.42 and bh < roi_h * 0.28):
-                        continue
-
-                    # Nếu ở nửa dưới màn hình (vùng dễ có vạch đi bộ zebra crossing dọc), kiểm tra sự đồng thuận của AI Class 2
-                    if cy > roi_h * 0.52 and length < 95.0:
-                        cx_i = min(roi_ai_lane.shape[1] - 1, max(0, int(cx)))
-                        cy_i = min(roi_ai_lane.shape[0] - 1, max(0, int(cy)))
-                        if roi_ai_lane[cy_i, cx_i] == 0 and true_thick > 4.2:
-                            continue
-
-                    # Độ dày thực tế thích ứng theo phối cảnh: ở xa <= 5.0px, ở gần <= 12.5px
-                    max_thick = 4.5 + 8.0 * (cy / roi_h)
-                    if thickness <= max_thick and box_thick <= max_thick * 2.2 and (aspect >= 2.1 or (cy < roi_h * 0.38 and thickness <= 4.2 and length >= 3.0)):
-                        cv2.drawContours(lane_roi, [cnt], -1, 255, -1)
-
-                lane_mid = np.zeros_like(road_mid)
-                lane_mid[y_cut:, :] = lane_roi
+                # Lọc bỏ các đốm nhiễu rời rạc siêu nhỏ (< 16 px trên lưới 896x504) bằng LUT vector hóa siêu tốc
+                num_lbl, lbl_map, stats, _ = cv2.connectedComponentsWithStats(ai_lane_raw, connectivity=8)
+                if num_lbl > 1:
+                    keep = stats[:, cv2.CC_STAT_AREA] >= 16
+                    keep[0] = False
+                    lane_mid = (keep[lbl_map].astype(np.uint8)) * 255
+                else:
+                    lane_mid = np.zeros_like(ai_lane_raw)
 
                 # Phóng mượt lên kích thước khung hình đích của video
                 drivable_up = cv2.resize(road_mid, (w_orig, h_orig), interpolation=cv2.INTER_LINEAR)
                 lane_up = cv2.resize(lane_mid, (w_orig, h_orig), interpolation=cv2.INTER_LINEAR)
                 _, drivable_mask = cv2.threshold(drivable_up, 127, 255, cv2.THRESH_BINARY)
-                _, lane_mask = cv2.threshold(lane_up, 85, 255, cv2.THRESH_BINARY)
+                _, lane_mask = cv2.threshold(lane_up, 96, 255, cv2.THRESH_BINARY)
             else:
                 road_mid = (((pred_mid == 1) | (pred_mid == 2)).astype(np.uint8)) * 255
                 lane_mid = ((pred_mid == 3).astype(np.uint8)) * 255

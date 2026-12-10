@@ -7,6 +7,7 @@ and scene context statistics across real dashcam videos, exporting publication-r
 import os
 import sys
 import csv
+import gc
 import glob
 import time
 from pathlib import Path
@@ -54,6 +55,14 @@ def benchmark_videos(video_paths, out_dir, max_frames_per_video=150):
         cap.set(cv2.CAP_PROP_POS_FRAMES, start_f)
 
         pipeline.reset()
+        gc.collect()
+        try:
+            import torch
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
+        time.sleep(0.8)
         pipeline.fps = src_fps
         pipeline.engine.fps = src_fps
 
@@ -229,13 +238,20 @@ def benchmark_videos(video_paths, out_dir, max_frames_per_video=150):
     # 3. Save FINAL_METRICS_SUMMARY.txt
     sum_txt = os.path.join(out_dir, "FINAL_METRICS_SUMMARY.txt")
     ctx_share = avg_row["context_engine_ms"] / max(avg_row["total_ms"], 0.1) * 100.0
+    weathers_dist = {}
+    for r in summary_rows:
+        w_k = r["detected_weather"]
+        weathers_dist[w_k] = weathers_dist.get(w_k, 0) + 1
+    weather_summary_str = " | ".join(f"{k}: {v} video(s)" for k, v in weathers_dist.items())
+
     txt_content = (
         "========================================================================\n"
         "TRAFFIC CONTEXT REPRESENTATION - REAL-VIDEO BENCHMARK SUMMARY\n"
         "========================================================================\n"
         f"Videos Evaluated      : {len(summary_rows)} real dashcam videos ({avg_row['frames_tested']} frames total)\n"
-        f"Models Active         : YOLOv12-L (Stage 4) + SegFormer-B2 (Stage 3)\n"
+        f"Models Active         : YOLOv12-L (Stage 4, 832x480 FP16) + SegFormer-B2 (Stage 3, 768x432 FP16)\n"
         f"Scheduling Mode       : Interleaved (det_interval=2, seg_interval=6)\n"
+        f"Weather Conditions    : {weather_summary_str}\n"
         "------------------------------------------------------------------------\n"
         "1. END-TO-END LATENCY BREAKDOWN (Average ms/frame):\n"
         f"  - YOLOv12-L + ByteTrack : {avg_row['yolo_ms']:.2f} ms\n"
@@ -265,6 +281,7 @@ def benchmark_videos(video_paths, out_dir, max_frames_per_video=150):
     vals = [avg_row["yolo_ms"], avg_row["segformer_ms"], avg_row["context_engine_ms"], avg_row["visualizer_ms"]]
     colors = ["#2563eb", "#7c3aed", "#10b981", "#f59e0b"]
     bars = axes[0].bar(comps, vals, color=colors, width=0.58)
+    axes[0].set_ylim(0, max(vals) * 1.18)
     axes[0].set_title(f"Pipeline Latency Breakdown\n(Total: {avg_row['total_ms']:.1f} ms | {avg_row['end_to_end_fps']:.1f} FPS)", fontweight="bold")
     axes[0].set_ylabel("Latency (ms / frame)")
     axes[0].grid(axis="y", alpha=0.3)
@@ -311,6 +328,14 @@ def benchmark_videos(video_paths, out_dir, max_frames_per_video=150):
 
 
 if __name__ == "__main__":
-    default_vids = sorted(glob.glob(r"D:\Download\Workspace\DoAn\*.mp4"))
+    cand_dirs = [r"D:\Download\Workspace\DoAn\*.mp4", r"D:\Download\*.mp4"]
+    seen_names = set()
+    default_vids = []
+    for pat in cand_dirs:
+        for vp in sorted(glob.glob(pat)):
+            bn = os.path.basename(vp)
+            if bn not in seen_names:
+                seen_names.add(bn)
+                default_vids.append(vp)
     out_folder = str(REPO_DIR / "results" / "context_representation")
     benchmark_videos(default_vids, out_folder, max_frames_per_video=150)

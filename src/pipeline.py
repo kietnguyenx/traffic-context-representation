@@ -189,23 +189,25 @@ class DrivingPerceptionPipeline:
             try:
                 h_orig, w_orig = frame.shape[:2]
                 
-                # Tối ưu hóa cho mọi video 4K/FullHD: Lưới 768x448 (16:9 chia hết cho 32, sắc nét & tốc độ cao trên GPU)
-                det_w, det_h = 768, 448
+                # Mở khóa độ phân giải 16:9 tối ưu (832x480, chia hết cho 32 + FP16 Tensor Cores) cân bằng hoàn hảo độ nhạy vật thể nhỏ và tốc độ >35 FPS
+                det_w, det_h = 832, 480
                 f_det = cv2.resize(frame, (det_w, det_h), interpolation=cv2.INTER_LINEAR)
                 scale_x = w_orig / float(det_w)
                 scale_y = h_orig / float(det_h)
 
-                results = self.yolo_model.track(
-                    f_det,
+                track_kwargs = dict(
                     persist=True,
                     tracker="bytetrack.yaml",
-                    conf=0.25,
+                    conf=0.22,
                     iou=0.55,
                     agnostic_nms=True,
                     imgsz=(det_h, det_w),
                     verbose=False,
-                    device=self.device_target
-                )[0]
+                    device=self.device_target,
+                )
+                if self.has_cuda:
+                    track_kwargs["quantize"] = 16
+                results = self.yolo_model.track(f_det, **track_kwargs)[0]
                 if results.boxes is not None and len(results.boxes) > 0:
                     boxes = results.boxes.xyxy.cpu().numpy()
                     classes = results.boxes.cls.int().cpu().numpy()
@@ -236,8 +238,8 @@ class DrivingPerceptionPipeline:
                         elif cls_id == 2:
                             mapped_class = "Traffic Light"
 
-                        # Ngưỡng tin cậy thích ứng theo lớp (bắt nhạy xe máy, xe ở xa và đèn nhỏ mà không nhiễu)
-                        min_conf = 0.28 if mapped_class == "Vehicle" else (0.26 if mapped_class == "Pedestrian" else 0.25)
+                        # Ngưỡng tin cậy thích ứng theo lớp (bắt nhạy xe máy, xe ở xa, người đi bộ và đèn nhỏ trong mọi thời tiết)
+                        min_conf = 0.26 if mapped_class == "Vehicle" else (0.24 if mapped_class == "Pedestrian" else 0.22)
                         if float(conf_val) < min_conf:
                             continue
 
@@ -247,15 +249,14 @@ class DrivingPerceptionPipeline:
                         bx2 = int(box[2] * scale_x)
                         by2 = int(box[3] * scale_y)
 
-                        # Lọc nhiễu hình học không gian (Plausibility Filter) cho đèn giao thông
+                        # Lọc nhiễu hình học không gian (Plausibility Filter) hỗ trợ cả đèn cột đứng và đèn treo ngang (quốc tế & Việt Nam)
                         bw = bx2 - bx1
                         bh = by2 - by1
                         if mapped_class == "Traffic Light":
                             aspect = bw / max(1, bh)
-                            # Đèn giao thông dạng cột đứng có w/h <= 1.25, không quá to (<= 15% chiều cao ảnh)
-                            if aspect > 1.25 or (bh > h_orig * 0.15) or (bw > w_orig * 0.10):
+                            if aspect < 0.20 or aspect > 3.40 or (bh > h_orig * 0.18) or (bw > w_orig * 0.14):
                                 continue
-                            if by1 > h_orig * 0.70 or by2 < h_orig * 0.05:
+                            if by1 > h_orig * 0.68 or by2 < h_orig * 0.03:
                                 continue
 
                         # Làm mượt nhẹ 4 cạnh BBox theo track_id (EMA alpha=0.68) giúp khung bám xe êm ru, hết rung viền

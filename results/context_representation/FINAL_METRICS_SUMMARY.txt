@@ -1,21 +1,22 @@
 ========================================================================
 TRAFFIC CONTEXT REPRESENTATION - REAL-VIDEO BENCHMARK SUMMARY
 ========================================================================
-Videos Evaluated      : 5 real dashcam videos (750 frames total)
-Models Active         : YOLOv12-L (Stage 4) + SegFormer-B2 (Stage 3)
+Videos Evaluated      : 11 real dashcam videos (1650 frames total)
+Models Active         : YOLOv12-L (Stage 4, 832x480 FP16) + SegFormer-B2 (Stage 3, 768x432 FP16)
 Scheduling Mode       : Interleaved (det_interval=2, seg_interval=6)
+Weather Conditions    : Nắng ráo: 7 video(s) | Mưa bão / Đường ướt: 1 video(s) | Sương mù / Kính mờ: 1 video(s) | Ban đêm: 2 video(s)
 ------------------------------------------------------------------------
 1. END-TO-END LATENCY BREAKDOWN (Average ms/frame):
-  - YOLOv12-L + ByteTrack : 14.93 ms
-  - SegFormer-B2 (MiT-B2) : 4.52 ms
-  - Context Engine        : 0.545 ms (2.53% of total latency)
-  - HUD Visualizer        : 1.56 ms
-  - Total End-to-End      : 21.56 ms (46.4 FPS)
+  - YOLOv12-L + ByteTrack : 21.65 ms
+  - SegFormer-B2 (MiT-B2) : 7.87 ms
+  - Context Engine        : 1.053 ms (3.22% of total latency)
+  - HUD Visualizer        : 2.17 ms
+  - Total End-to-End      : 32.74 ms (30.5 FPS)
 ------------------------------------------------------------------------
 2. REAL-WORLD CONTEXT DISTRIBUTION (Average across videos):
-  - Avg Vehicles / Frame  : 6.13
-  - Avg Pedestrians/Frame : 0.13
-  - Ego vs Side Lane      : 30.6% Ego / 69.4% Side
-  - Risk Distribution     : SAFE 84.4% | CAUTION 15.6% | DANGER 0.0%
-  - Safety Events Logged  : FCW=0 | PCW=0 | LaneChange=16
+  - Avg Vehicles / Frame  : 5.27
+  - Avg Pedestrians/Frame : 0.62
+  - Ego vs Side Lane      : 31.4% Ego / 68.6% Side
+  - Risk Distribution     : SAFE 83.4% | CAUTION 16.4% | DANGER 0.2%
+  - Safety Events Logged  : FCW=11 | PCW=0 | LaneChange=30
 ========================================================================

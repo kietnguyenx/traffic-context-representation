@@ -208,31 +208,36 @@ class TrafficContextEngine:
                 mean_bright = float(np.mean(roi_center))
                 std_bright = float(np.std(roi_center))
 
-                # Phân tích mặt đường (40% nửa dưới khung hình) tìm phản xạ gương nước (Wet Road Specular)
-                road_roi = gray[int(gh * 0.6):gh, int(gw * 0.2):int(gw * 0.8)]
+                # Phân tích mặt đường thực tế (loại trừ mũi xe/nắp capo ở 18% đáy khung hình) tìm phản xạ gương nước (Wet Road Specular)
+                road_roi = gray[int(gh * 0.56):int(gh * 0.82), int(gw * 0.22):int(gw * 0.78)]
                 road_p98 = float(np.percentile(road_roi, 98))
                 road_p10 = float(np.percentile(road_roi, 10))
-                road_mean = float(np.mean(road_roi))
+                road_std = float(np.std(road_roi))
                 road_contrast = road_p98 - road_p10
 
-                # Phân tích độ bão hòa màu bầu trời/quang cảnh (HSV Saturation)
+                # Phân tích độ bão hòa màu vùng trời trung tâm & toàn cảnh (tránh tán cây hai bên rìa)
                 if hsv is not None:
-                    sky_roi_sat = hsv[0:int(gh * 0.4), :, 1]
+                    sky_roi_sat = hsv[0:int(gh * 0.35), int(gw * 0.25):int(gw * 0.75), 1]
+                    scene_roi_sat = hsv[int(gh * 0.15):int(gh * 0.82), int(gw * 0.15):int(gw * 0.85), 1]
                     mean_sky_sat = float(np.mean(sky_roi_sat))
+                    mean_scene_sat = float(np.mean(scene_roi_sat))
                 else:
                     mean_sky_sat = 55.0
+                    mean_scene_sat = 55.0
+
+                # Nhận diện sương mù dày / mù quang học (tương phản toàn cục & độ bão hòa màu suy giảm mạnh do tán xạ khí quyển)
+                if (std_bright < 36.0 and mean_scene_sat < 33.0 and mean_bright > 65.0) or \
+                   (std_bright < 32.0 and blur_var < 70.0 and mean_bright > 65.0):
+                    is_fog = True
 
                 # Nhận diện mưa bão / đường ướt:
-                # 1. Đường ướt có độ tương phản cực đoan (vệt đèn/bầu trời phản chiếu trên nhựa đường tối)
-                # 2. Hoặc bầu trời xám xịt âm u (sat thấp) kèm giọt nước mờ kính (blur_var < 95)
-                if (road_contrast > 140.0 and road_p98 > 190.0 and road_mean < 115.0) or \
-                   (mean_sky_sat < 36.0 and 55.0 <= mean_bright <= 140.0 and blur_var < 95.0):
+                # 1. Bầu trời âm u xám/trắng (sat thấp < 52) kèm mặt đường ướt phản chiếu ánh sáng mạnh (contrast > 145, std > 52)
+                # 2. Hoặc bầu trời xám xịt âm u kèm giọt nước làm mờ kính chắn gió (blur_var < 95)
+                if not is_fog and (
+                    (mean_sky_sat < 52.0 and road_contrast > 145.0 and road_p98 > 195.0 and road_std > 52.0) or
+                    (mean_sky_sat < 36.0 and 55.0 <= mean_bright <= 140.0 and blur_var < 95.0)
+                ):
                     is_rain = True
-
-                # Nhận diện sương mù / khói mù quang học:
-                # Toàn cảnh bị mờ nhạt, tương phản thấp (std_bright < 32), không có góc cạnh sắc (blur_var < 70)
-                if std_bright < 32.0 and blur_var < 70.0 and mean_bright > 65.0:
-                    is_fog = True
 
             except Exception:
                 pass
@@ -270,15 +275,15 @@ class TrafficContextEngine:
         else:
             weather_final = user_weather
 
-        # 4. Điều chỉnh ngưỡng cảnh báo tương đối theo điều kiện thời tiết
+        # 4. Điều chỉnh ngưỡng cảnh báo tương đối theo điều kiện thời tiết (hỗ trợ cả tiếng Việt có dấu & không dấu)
         wf_lower = weather_final.lower()
-        if any(k in wf_lower for k in ["mua", "bao", "rain", "storm", "uon"]):
+        if any(k in wf_lower for k in ["mưa", "bão", "ướt", "mua", "bao", "rain", "storm", "wet"]):
             ttc_threshold = 3.2
             weather_advisory = "Thời tiết mưa / đường ướt - Tăng khoảng cách an toàn"
-        elif any(k in wf_lower for k in ["suong", "fog", "cam mo", "mo"]):
+        elif any(k in wf_lower for k in ["sương", "kính mờ", "suong", "fog", "cam mo", "mist"]):
             ttc_threshold = 2.9
             weather_advisory = "Tầm nhìn hạn chế do sương mù/kính mờ - Giảm tốc độ"
-        elif any(k in wf_lower for k in ["dem", "night", "toi"]):
+        elif any(k in wf_lower for k in ["đêm", "tối", "dem", "night", "toi"]):
             ttc_threshold = 2.4
             weather_advisory = "Thiếu sáng ban đêm - Tăng cường quan sát"
         else:
@@ -445,9 +450,9 @@ class TrafficContextEngine:
         vp_y = None
 
         if drivable_mask is not None and drivable_mask.size > 0:
-            y_min = max(0, y - 8)
-            y_max = min(h, y + 9)
-            patch = drivable_mask[y_min:y_max, :]
+            y_min = max(0, y - 7)
+            y_max = min(h, y + 8)
+            patch = drivable_mask[y_min:y_max:7, :]
             col_hits = np.any(patch > 0, axis=0)
             xs = np.where(col_hits)[0]
             if len(xs) > 10:
@@ -511,9 +516,9 @@ class TrafficContextEngine:
 
         # 3. Quét vạch kẻ làn SegFormer nếu có (neo biên làn theo vạch phân làn gần tâm Ego nhất)
         if lane_mask is not None and lane_mask.size > 0:
-            y_top = max(0, y - 14)
-            y_bot = min(h, y + 15)
-            band = lane_mask[y_top:y_bot, :]
+            y_top = max(0, y - 12)
+            y_bot = min(h, y + 13)
+            band = lane_mask[y_top:y_bot:4, :]
             col_hits = np.any(band > 0, axis=0)
             lane_indices = np.where(col_hits)[0]
 
@@ -626,8 +631,15 @@ class TrafficContextEngine:
             area = max(1, (x2 - x1) * (y2 - y1))
 
             distance = self.estimate_distance(bbox, (h, w), obj_class=obj_class)
-            is_in_road = self.check_in_drivable(bottom_center, drivable_mask)
-            lane_pos = self.determine_lane_position(bottom_center, lane_mask, drivable_mask=drivable_mask, bbox=bbox)
+            if obj_class == "Traffic Light":
+                is_in_road = False
+                lane_pos = "Ngoai duong"
+            elif obj_class == "Pedestrian":
+                is_in_road = self.check_in_drivable(bottom_center, drivable_mask)
+                lane_pos = self.determine_lane_position(bottom_center, lane_mask, drivable_mask=drivable_mask, bbox=bbox) if is_in_road else "Ngoai duong"
+            else:
+                is_in_road = self.check_in_drivable(bottom_center, drivable_mask)
+                lane_pos = self.determine_lane_position(bottom_center, lane_mask, drivable_mask=drivable_mask, bbox=bbox)
 
             # Cập nhật Spatio-Temporal Trajectory Tracker
             track_info = self.tracker.update(
