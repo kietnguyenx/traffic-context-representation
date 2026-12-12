@@ -25,7 +25,7 @@ class ADASVisualizer:
     COLOR_GREEN_DRIVABLE = (95, 205, 46)    # Emerald Green cho mặt đường
     COLOR_GREEN_SIGNAL   = (60, 220, 40)    # Xanh lá tín hiệu đèn
     COLOR_CYAN_NOMINAL   = (245, 220, 0)    # Cyan chuẩn cho đối tượng an toàn
-    COLOR_CYAN_LANE      = (255, 238, 95)   # Ice-Cyan dịu cho vạch kẻ làn bán trong suốt
+    COLOR_CYAN_LANE      = (255, 248, 220)  # Ice-White Cyan chuẩn ADAS quốc tế (tách biệt hẳn với khung xe)
     COLOR_AMBER_CAUTION  = (0, 165, 255)    # Cam Hổ Phách cho cảnh báo chú ý / chuyển làn
     COLOR_RED_DANGER     = (35, 25, 255)    # Đỏ Crimson cho cảnh báo nguy hiểm cao (FCW / PCW)
 
@@ -36,6 +36,7 @@ class ADASVisualizer:
         self._blend_buf = None
         self._d_mask_buf = None
         self._l_mask_buf = None
+        self._lane_slim_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 3))
 
     def draw_hud_visuals(self, frame, detections, masks, context_log, 
                          show_masks=True, show_lanes=True, show_boxes=True, 
@@ -89,15 +90,10 @@ class ADASVisualizer:
                         self._d_mask_buf[y_s:y_e, x_s:x_e] = 0
             cv2.copyTo(self._blend_buf[y_roi:], self._d_mask_buf[y_roi:], annotated[y_roi:])
 
-        # 2. SegFormer Lane Markings (Hòa trộn bán trong suốt 58% để tách biệt hoàn toàn với khung BBox xe)
+        # 2. SegFormer Lane Markings (Làm mảnh gọn + khử răng cưa 2 tầng chuẩn ADAS Tesla/OpenPilot)
         if lane is not None:
             if lane.shape[:2] != (h, w):
-                lane = cv2.resize(lane, (w, h), interpolation=cv2.INTER_NEAREST)
-            cv2.addWeighted(
-                annotated[y_roi:], 0.42,
-                self._lane_layer[y_roi:], 0.58,
-                0, dst=self._blend_buf[y_roi:]
-            )
+                lane = cv2.resize(lane, (w, h), interpolation=cv2.INTER_LINEAR)
             np.copyto(self._l_mask_buf[y_roi:], lane[y_roi:])
             if render_objs:
                 for obj in render_objs:
@@ -106,7 +102,29 @@ class ADASVisualizer:
                     x_s, x_e = max(0, bx1), min(w, bx2)
                     if y_e > y_s and x_s < x_e:
                         self._l_mask_buf[y_s:y_e, x_s:x_e] = 0
-            cv2.copyTo(self._blend_buf[y_roi:], self._l_mask_buf[y_roi:], annotated[y_roi:])
+
+            # Thu gọn bề ngang vạch sơn BDD100K + làm mượt viền chống răng cưa (siêu tốc bằng OpenCV C++)
+            lane_roi = self._l_mask_buf[y_roi:]
+            slim_roi = cv2.erode(lane_roi, self._lane_slim_k, iterations=1)
+            smooth_roi = cv2.GaussianBlur(slim_roi, (5, 5), 0)
+
+            # Tầng 1: Viền khử răng cưa dịu nhẹ (22% opacity) giúp cạnh vạch mịn như đồ họa vector
+            _, halo_mask = cv2.threshold(smooth_roi, 45, 255, cv2.THRESH_BINARY)
+            cv2.addWeighted(
+                annotated[y_roi:], 0.78,
+                self._lane_layer[y_roi:], 0.22,
+                0, dst=self._blend_buf[y_roi:]
+            )
+            cv2.copyTo(self._blend_buf[y_roi:], halo_mask, annotated[y_roi:])
+
+            # Tầng 2: Lõi vạch phân làn thanh mảnh sắc nét (52% opacity, màu Ice-White Cyan chuẩn quốc tế)
+            _, core_mask = cv2.threshold(smooth_roi, 155, 255, cv2.THRESH_BINARY)
+            cv2.addWeighted(
+                annotated[y_roi:], 0.48,
+                self._lane_layer[y_roi:], 0.52,
+                0, dst=self._blend_buf[y_roi:]
+            )
+            cv2.copyTo(self._blend_buf[y_roi:], core_mask, annotated[y_roi:])
 
         # Xác định Xe dẫn đầu chính & Đèn Giao Thông chính (để vẽ 1 nhãn duy nhất cho giàn đèn ngã tư)
         primary_lead_id = None

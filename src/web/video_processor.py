@@ -267,7 +267,7 @@ async def stream_video_analysis(
             _enqueue_async(("done", {"type": "cancelled"}))
             return
 
-        writer_t.join(timeout=15.0)
+        writer_t.join(timeout=45.0)
         encoder_t.join(timeout=5.0)
         conclusion_payload = accumulator.build_conclusion(analyzed_count=idx)
         state.set_analyzed_video(out_processed_path, conclusion_payload)

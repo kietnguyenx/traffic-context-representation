@@ -18,9 +18,12 @@ const progressMeta = document.getElementById("progress-meta");
 let currentBlobUrl = null;
 let pendingBlob = null;
 let isDecodingFrame = false;
+let streamSessionId = 0;
 
 function revokeBlobUrl() {
+  streamSessionId += 1;
   pendingBlob = null;
+  isDecodingFrame = false;
   if (currentBlobUrl) {
     URL.revokeObjectURL(currentBlobUrl);
     currentBlobUrl = null;
@@ -79,6 +82,7 @@ export function showPosterPreview(posterB64) {
 
 function flushNextFrame() {
   if (isDecodingFrame || !pendingBlob) return;
+  const mySession = streamSessionId;
   const blobToRender = pendingBlob;
   pendingBlob = null;
   isDecodingFrame = true;
@@ -89,6 +93,11 @@ function flushNextFrame() {
 
   const paintFrame = () => {
     window.requestAnimationFrame(() => {
+      // Hủy vẽ nếu phiên live stream đã kết thúc hoặc chuyển sang Video Player / Standby
+      if (mySession !== streamSessionId) {
+        URL.revokeObjectURL(nextUrl);
+        return;
+      }
       standbyEl.classList.add("is-hidden");
       videoPlayer.classList.add("is-hidden");
       liveImg.classList.remove("is-hidden");
@@ -108,15 +117,19 @@ function flushNextFrame() {
   if (typeof decoder.decode === "function") {
     decoder.decode().then(paintFrame).catch(() => {
       URL.revokeObjectURL(nextUrl);
-      isDecodingFrame = false;
-      if (pendingBlob) flushNextFrame();
+      if (mySession === streamSessionId) {
+        isDecodingFrame = false;
+        if (pendingBlob) flushNextFrame();
+      }
     });
   } else {
     decoder.onload = paintFrame;
     decoder.onerror = () => {
       URL.revokeObjectURL(nextUrl);
-      isDecodingFrame = false;
-      if (pendingBlob) flushNextFrame();
+      if (mySession === streamSessionId) {
+        isDecodingFrame = false;
+        if (pendingBlob) flushNextFrame();
+      }
     };
   }
 }
@@ -131,7 +144,9 @@ export function showAnalyzedVideoPlayer(videoUrl) {
   standbyEl.classList.add("is-hidden");
   liveImg.classList.add("is-hidden");
   videoPlayer.classList.remove("is-hidden");
+  videoPlayer.pause();
   videoPlayer.src = videoUrl;
+  videoPlayer.load();
   videoPlayer.play().catch(() => {});
 }
 
