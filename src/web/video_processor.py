@@ -115,14 +115,24 @@ async def stream_video_analysis(
     video_writer = _open_h264_writer(out_processed_path, out_fps, (target_w, target_h))
 
     raw_queue: queue.Queue = queue.Queue(maxsize=24)
-    writer_queue: queue.Queue = queue.Queue(maxsize=32)
-    encode_queue: queue.Queue = queue.Queue(maxsize=2)
-    out_stream_queue: asyncio.Queue = asyncio.Queue(maxsize=3)
+    writer_queue: queue.Queue = queue.Queue(maxsize=48)
+    encode_queue: queue.Queue = queue.Queue(maxsize=4)
+    out_stream_queue: asyncio.Queue = asyncio.Queue(maxsize=6)
 
     def _enqueue_async(item: Any) -> None:
-        """Đẩy gói dữ liệu từ worker thread sang asyncio loop an toàn (drop frame cũ nếu client chậm)"""
+        """Đẩy gói dữ liệu từ worker thread sang asyncio loop an toàn (KHÔNG BAO GIỜ drop gói 'done' hoặc 'json')"""
         def _put():
-            if item[0] == "frame" and out_stream_queue.full():
+            kind = item[0]
+            if kind == "done":
+                # Dọn sạch mọi frame còn tồn đọng để đảm bảo gói 'completed' luôn tới trình duyệt 100%
+                while not out_stream_queue.empty():
+                    try:
+                        out_stream_queue.get_nowait()
+                    except asyncio.QueueEmpty:
+                        break
+                out_stream_queue.put_nowait(item)
+                return
+            if out_stream_queue.full():
                 try:
                     out_stream_queue.get_nowait()
                 except asyncio.QueueEmpty:
@@ -176,8 +186,8 @@ async def stream_video_analysis(
                 video_writer.release()
 
     def _encoder_thread():
-        """Luồng riêng nén JPEG chất lượng 74 để không bao giờ làm khựng luồng suy luận GPU"""
-        encode_params = [int(cv2.IMWRITE_JPEG_QUALITY), 74]
+        """Luồng riêng nén JPEG chất lượng 72 để không bao giờ làm khựng luồng suy luận GPU"""
+        encode_params = [int(cv2.IMWRITE_JPEG_QUALITY), 72]
         while True:
             frame_to_enc = encode_queue.get()
             if frame_to_enc is None:
@@ -189,7 +199,6 @@ async def stream_video_analysis(
     def _inference_worker():
         accumulator = TripTelemetryAccumulator(target_h=target_h, out_fps=out_fps)
         idx = 0
-        last_frame_sent_t = 0.0
         selected_weather = "Tự động (AI Optical)"
 
         with state.analysis_lock:
@@ -226,19 +235,16 @@ async def stream_video_analysis(
 
                     telemetry_pkt = accumulator.record_frame(log)
 
-                    # Đẩy frame sang luồng nén JPEG bất đồng bộ (tối đa ~60 FPS, drop frame cũ nếu mạng/trình duyệt chưa kịp)
-                    now_t = time.time()
-                    if (now_t - last_frame_sent_t >= 0.016) or (idx + 1 >= effective_total):
-                        if encode_queue.full():
-                            try:
-                                encode_queue.get_nowait()
-                            except queue.Empty:
-                                pass
+                    # Đẩy mọi khung hình sang luồng nén JPEG bất đồng bộ (không drop frame lẻ -> xem trực tiếp mượt gấp đôi!)
+                    if encode_queue.full():
                         try:
-                            encode_queue.put_nowait(ann_f)
-                            last_frame_sent_t = now_t
-                        except queue.Full:
+                            encode_queue.get_nowait()
+                        except queue.Empty:
                             pass
+                    try:
+                        encode_queue.put_nowait(ann_f)
+                    except queue.Full:
+                        pass
 
                     # Đẩy Telemetry mỗi 6 frames và JSON Log mỗi 18 frames (giảm tải DOM reflow trình duyệt)
                     if idx % 6 == 0 or (idx + 1 >= effective_total):

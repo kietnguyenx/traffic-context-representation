@@ -103,28 +103,31 @@ class ADASVisualizer:
                     if y_e > y_s and x_s < x_e:
                         self._l_mask_buf[y_s:y_e, x_s:x_e] = 0
 
-            # Thu gọn bề ngang vạch sơn BDD100K + làm mượt viền chống răng cưa (siêu tốc bằng OpenCV C++)
+            # Thu gọn bề ngang vạch sơn BDD100K + làm mượt viền chống răng cưa (chỉ tính đúng vùng có vạch -> tiết kiệm CPU)
             lane_roi = self._l_mask_buf[y_roi:]
             slim_roi = cv2.erode(lane_roi, self._lane_slim_k, iterations=1)
             smooth_roi = cv2.GaussianBlur(slim_roi, (5, 5), 0)
 
-            # Tầng 1: Viền khử răng cưa dịu nhẹ (22% opacity) giúp cạnh vạch mịn như đồ họa vector
+            # Tầng 1: Viền khử răng cưa dịu nhẹ (22% opacity) & Tầng 2: Lõi vạch thanh mảnh (52% opacity)
             _, halo_mask = cv2.threshold(smooth_roi, 45, 255, cv2.THRESH_BINARY)
-            cv2.addWeighted(
-                annotated[y_roi:], 0.78,
-                self._lane_layer[y_roi:], 0.22,
-                0, dst=self._blend_buf[y_roi:]
-            )
-            cv2.copyTo(self._blend_buf[y_roi:], halo_mask, annotated[y_roi:])
-
-            # Tầng 2: Lõi vạch phân làn thanh mảnh sắc nét (52% opacity, màu Ice-White Cyan chuẩn quốc tế)
             _, core_mask = cv2.threshold(smooth_roi, 155, 255, cv2.THRESH_BINARY)
-            cv2.addWeighted(
-                annotated[y_roi:], 0.48,
-                self._lane_layer[y_roi:], 0.52,
-                0, dst=self._blend_buf[y_roi:]
-            )
-            cv2.copyTo(self._blend_buf[y_roi:], core_mask, annotated[y_roi:])
+            nz_y = np.where(np.any(halo_mask, axis=1))[0]
+            if len(nz_y) > 0:
+                y0 = y_roi + int(nz_y[0])
+                y1 = y_roi + int(nz_y[-1]) + 1
+                h0, h1 = int(nz_y[0]), int(nz_y[-1]) + 1
+                cv2.addWeighted(
+                    annotated[y0:y1], 0.78,
+                    self._lane_layer[y0:y1], 0.22,
+                    0, dst=self._blend_buf[y0:y1]
+                )
+                cv2.copyTo(self._blend_buf[y0:y1], halo_mask[h0:h1], annotated[y0:y1])
+                cv2.addWeighted(
+                    annotated[y0:y1], 0.48,
+                    self._lane_layer[y0:y1], 0.52,
+                    0, dst=self._blend_buf[y0:y1]
+                )
+                cv2.copyTo(self._blend_buf[y0:y1], core_mask[h0:h1], annotated[y0:y1])
 
         # Xác định Xe dẫn đầu chính & Đèn Giao Thông chính (để vẽ 1 nhãn duy nhất cho giàn đèn ngã tư)
         primary_lead_id = None
