@@ -60,6 +60,7 @@ class DrivingPerceptionPipeline:
         self._smooth_boxes = {}
         self.ema_fps = float(fps)
         self.visualizer = ADASVisualizer()
+        self.tracker_cfg = str(Path(__file__).resolve().parent / "bytetrack_dashcam.yaml")
         try:
             import torch
             self.has_cuda = torch.cuda.is_available()
@@ -189,18 +190,19 @@ class DrivingPerceptionPipeline:
             try:
                 h_orig, w_orig = frame.shape[:2]
                 
-                # Mở khóa độ phân giải 16:9 tối ưu (832x480, chia hết cho 32 + FP16 Tensor Cores) cân bằng hoàn hảo độ nhạy vật thể nhỏ và tốc độ >35 FPS
+                # Mở khóa độ phân giải 16:9 tối ưu (832x480, chia hết cho 32 + FP16 Tensor Cores) giữ tốc độ >30-42 FPS
                 det_w, det_h = 832, 480
                 f_det = cv2.resize(frame, (det_w, det_h), interpolation=cv2.INTER_LINEAR)
                 scale_x = w_orig / float(det_w)
                 scale_y = h_orig / float(det_h)
 
+                tracker_path = self.tracker_cfg if os.path.exists(self.tracker_cfg) else "bytetrack.yaml"
                 track_kwargs = dict(
                     persist=True,
-                    tracker="bytetrack.yaml",
-                    conf=0.22,
-                    iou=0.55,
-                    agnostic_nms=True,
+                    tracker=tracker_path,
+                    conf=0.18,
+                    iou=0.62,
+                    agnostic_nms=False,
                     imgsz=(det_h, det_w),
                     verbose=False,
                     device=self.device_target,
@@ -208,18 +210,46 @@ class DrivingPerceptionPipeline:
                 if self.has_cuda:
                     track_kwargs["quantize"] = 16
                 results = self.yolo_model.track(f_det, **track_kwargs)[0]
+
+                raw_candidates = []
+                seen_tids = set()
+                names = results.names
+
                 if results.boxes is not None and len(results.boxes) > 0:
                     boxes = results.boxes.xyxy.cpu().numpy()
                     classes = results.boxes.cls.int().cpu().numpy()
                     confs = results.boxes.conf.cpu().numpy()
-                    names = results.names
+                    has_ids = results.boxes.id is not None
                     track_ids = (
                         results.boxes.id.int().cpu().numpy()
-                        if results.boxes.id is not None
+                        if has_ids
                         else np.arange(len(boxes))
                     )
-
                     for box, track_id, cls_id, conf_val in zip(boxes, track_ids, classes, confs):
+                        tid_i = int(track_id)
+                        seen_tids.add(tid_i)
+                        raw_candidates.append((box, tid_i, int(cls_id), float(conf_val), has_ids))
+
+                # Khôi phục tức thì các đối tượng RẤT RÕ (score >= 0.36) mới xuất hiện ở frame đầu tiên
+                # (Tránh bị ByteTrack giấu ở trạng thái unconfirmed và mất dấu khi xe chạy nhanh trên dashcam 60fps)
+                try:
+                    trackers_list = getattr(getattr(self.yolo_model, "predictor", None), "trackers", None)
+                    if trackers_list:
+                        bt = trackers_list[0]
+                        cur_fid = getattr(bt, "frame_id", -1)
+                        for st in getattr(bt, "tracked_stracks", []):
+                            if (not getattr(st, "is_activated", True)) and getattr(st, "frame_id", -2) == cur_fid:
+                                st_score = float(getattr(st, "score", 0.0))
+                                st_tid = int(getattr(st, "track_id", -1))
+                                if st_score >= 0.36 and st_tid >= 0 and st_tid not in seen_tids:
+                                    st.is_activated = True
+                                    seen_tids.add(st_tid)
+                                    raw_candidates.append((st.xyxy, st_tid, int(st.cls), st_score, False))
+                except Exception:
+                    pass
+
+                if raw_candidates:
+                    for box, track_id, cls_id, conf_val, is_confirmed_track in raw_candidates:
                         raw_class_name = str(names.get(cls_id, cls_id))
                         raw_lower = raw_class_name.lower()
                         
@@ -238,8 +268,12 @@ class DrivingPerceptionPipeline:
                         elif cls_id == 2:
                             mapped_class = "Traffic Light"
 
-                        # Ngưỡng tin cậy thích ứng theo lớp (bắt nhạy xe máy, xe ở xa, người đi bộ và đèn nhỏ trong mọi thời tiết)
-                        min_conf = 0.26 if mapped_class == "Vehicle" else (0.24 if mapped_class == "Pedestrian" else 0.22)
+                        # Giữ trọn các track đã được ByteTrack xác nhận bám vết (từ 0.14) để không chớp tắt hộp bao;
+                        # với đối tượng mới chưa qua lịch sử bám vết thì giữ ngưỡng chuẩn (0.20 - 0.22) chống nhiễu
+                        if is_confirmed_track:
+                            min_conf = 0.14
+                        else:
+                            min_conf = 0.22 if mapped_class == "Vehicle" else 0.20
                         if float(conf_val) < min_conf:
                             continue
 
@@ -274,8 +308,39 @@ class DrivingPerceptionPipeline:
                         detections.append({
                             "id": tid_int,
                             "class": mapped_class,
-                            "bbox": [bx1, by1, bx2, by2]
+                            "bbox": [bx1, by1, bx2, by2],
+                            "_conf": float(conf_val),
                         })
+
+                    # Lọc bỏ bóng phản chiếu nhỏ bên trong cửa kính xe lớn ở cự ly gần (Containment Filter)
+                    if len(detections) > 1:
+                        filtered_dets = []
+                        for i, d_in in enumerate(detections):
+                            keep_d = True
+                            if d_in["class"] == "Vehicle" and d_in.get("_conf", 1.0) < 0.48:
+                                ax1, ay1, ax2, ay2 = d_in["bbox"]
+                                a_area = max(1, (ax2 - ax1) * (ay2 - ay1))
+                                for j, d_out in enumerate(detections):
+                                    if i == j or d_out["class"] != "Vehicle":
+                                        continue
+                                    ox1, oy1, ox2, oy2 = d_out["bbox"]
+                                    o_area = max(1, (ox2 - ox1) * (oy2 - oy1))
+                                    if o_area >= a_area * 4.0:
+                                        ix1, iy1 = max(ax1, ox1), max(ay1, oy1)
+                                        ix2, iy2 = min(ax2, ox2), min(ay2, oy2)
+                                        if ix2 > ix1 and iy2 > iy1:
+                                            inter = (ix2 - ix1) * (iy2 - iy1)
+                                            if (inter / float(a_area)) >= 0.88:
+                                                keep_d = False
+                                                break
+                            if keep_d:
+                                d_in.pop("_conf", None)
+                                filtered_dets.append(d_in)
+                        detections = filtered_dets
+                    else:
+                        for d_in in detections:
+                            d_in.pop("_conf", None)
+
                     # Dọn bộ nhớ cache BBox cho các ID đã rời khỏi khung hình
                     if len(self._smooth_boxes) > 120:
                         active_ids = {d["id"] for d in detections}
