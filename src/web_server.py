@@ -19,6 +19,7 @@ from web.app_factory import create_app
 app = create_app()
 
 if __name__ == "__main__":
+    host = os.environ.get("HOST", "127.0.0.1")
     port = int(os.environ.get("PORT", "8501"))
     print("=" * 68)
     print("🚗 TRAFFIC CONTEXT REPRESENTATION — HTML/CSS/JS + FastAPI SERVER")
@@ -26,7 +27,7 @@ if __name__ == "__main__":
     print("=" * 68)
     uvicorn.run(
         app,
-        host="127.0.0.1",
+        host=host,
         port=port,
         log_level="info",
     )

@@ -108,7 +108,7 @@ if __name__ == "__main__":
     if not os.path.exists(json_val):
         print("[THONG BAO] Script nay duoc thiet ke de tien xu ly du lieu tho BDD100K tren Google Colab.")
         print(f"           Khong tim thay tap nhan JSON tai: /content/bdd100k_raw/...")
-        print("           Du an hien tai da co san trong so trong 'weights/', ban co the chay truc tiep Web Demo bang: .venv\\Scripts\\streamlit run src/app.py")
+        print("           Du an hien tai da co san trong so trong 'weights/', ban co the chay truc tiep Web Demo bang: python src/web_server.py")
     else:
         out_val = "/content/dataset_processed/labels/val"
         os.makedirs(out_val, exist_ok=True)

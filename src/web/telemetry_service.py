@@ -433,9 +433,12 @@ class TripTelemetryAccumulator:
         sig_summary_str = (
             f"Detected ({self.tl_frames} frames)" if self.tl_frames > 0 else "Clear (0 frames)"
         )
-        ped_summary_str = (
-            f"{self.ped_road_frames} Road Hazard" if self.ped_road_frames > 0 else "0 Sidewalk (Safe)"
-        )
+        if self.ped_road_frames > 0:
+            ped_summary_str = f"{self.ped_road_frames} Road Hazard"
+        elif self.max_peds > 0:
+            ped_summary_str = f"Peak {self.max_peds} Sidewalk (Safe)"
+        else:
+            ped_summary_str = "0 Sidewalk (Safe)"
 
         return {
             "conclusion_json": conclusion_json,

@@ -74,6 +74,25 @@ Dashcam Video Stream (FullHD / 4K)
 
 ---
 
+### 2.3. Biểu diễn ngữ cảnh & Hiệu năng thời gian thực — `Traffic Context Engine`
+- **Tập kiểm thử thực tế:** **11 video hành trình FullHD / 2K / 4K** (`1,650 khung hình`), bao phủ đủ 4 trạng thái thời tiết/ánh sáng thực tế (*Nắng ráo, Mưa bão / Đường ướt, Sương mù / Kính mờ, Ban đêm*), chạy End-to-End trên **NVIDIA GeForce RTX 4050 Laptop GPU (6 GB VRAM, FP16)** ở chế độ đan xen (`det_interval=2, seg_interval=6`):
+
+| Thành phần trong Pipeline | Độ trễ TB (ms/frame) | Tỷ trọng thời gian | Ghi chú thực thi |
+| :--- | :---: | :---: | :--- |
+| **YOLOv12-L + ByteTrack** (`832×480` FP16) | `21.65 ms` | `66.13%` | Cấu hình `bytetrack_dashcam.yaml` tối ưu camera hành trình |
+| **SegFormer-B2 (MiT-B2)** (`768×432` FP16) | `7.87 ms` | `24.04%` | Trích xuất trực tiếp mặt nạ `Drivable Area` & `Lane Markings` |
+| **Traffic Context Engine** | **`1.053 ms`** | **`3.22%`** | Đồ thị không-thời gian $G_t=(V_t, E_t)$, TTC, làn xe & thời tiết quang học |
+| **HUD Visualizer** | `2.17 ms` | `6.63%` | Kết xuất 4 màu ngữ nghĩa & khử răng cưa vạch phân làn |
+| **Tổng End-to-End** | **`32.74 ms`** | **`30.5 FPS`** | Đạt đỉnh **`37.4 – 42.4 FPS`** trên các luồng video 1080p/4K |
+
+- **Phân bố ngữ cảnh thực tế (11 video):** Trung bình `5.27` phương tiện/frame (đỉnh `12.89` xe & `6.00` người đi bộ/frame trên phố đông), tỷ lệ phân làn `31.4% Ego Lane / 68.6% Side Lanes`, phân bố mức độ rủi ro `SAFE 83.4% | CAUTION 16.4% | DANGER 0.2%`.
+
+<p align="center">
+  <img src="results/context_representation/context_benchmark_charts.png" width="98%" alt="Traffic Context Representation Benchmark Charts" />
+</p>
+
+---
+
 ## 3. Cấu Trúc Mã Nguồn (Repository Structure)
 
 ```text
@@ -83,13 +102,16 @@ traffic-context-representation/
 ├── README.md                           # Tài liệu kỹ thuật tổng quan dự án
 ├── results/                            # Bảng số liệu CSV, cấu hình & biểu đồ thực nghiệm
 │   ├── yolo12l_joint_bdd_nuscenes/     # Kết quả huấn luyện & PR/F1/Confusion Matrix YOLOv12-L
-│   └── segformer_b2_bdd100k/           # Kết quả huấn luyện & đường cong hội tụ SegFormer-B2
+│   ├── segformer_b2_bdd100k/           # Kết quả huấn luyện & đường cong hội tụ SegFormer-B2
+│   └── context_representation/         # Kết quả đo độ trễ & phân bố ngữ cảnh trên 11 video thực tế
 ├── weights/                            # Thư mục đặt trọng số mô hình (.pt / .pth)
 │   └── README.md                       # Thông tin chi tiết Model Zoo & hướng dẫn đặt weight
 └── src/
     ├── web_server.py                   # Entry-point khởi chạy FastAPI Server (cổng 8501)
     ├── pipeline.py                     # Điều phối đa nhiệm YOLOv12-L + ByteTrack + SegFormer-B2
     ├── context_engine.py               # Bộ suy luận ngữ cảnh không-thời gian & thời tiết quang học
+    ├── benchmark_context.py            # Script đo hiệu năng End-to-End & thống kê ngữ cảnh thực tế
+    ├── bytetrack_dashcam.yaml          # Cấu hình ByteTrack tối ưu riêng cho camera hành trình 30/60fps
     ├── requirements.txt                # Danh sách thư viện Python phụ thuộc
     ├── configs/
     │   └── data.yaml                   # Cấu hình 3 lớp đối tượng chuẩn hóa

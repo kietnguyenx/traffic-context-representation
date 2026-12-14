@@ -160,6 +160,6 @@ if __name__ == "__main__":
     if not os.path.exists(default_root):
         print("[THONG BAO] Script nay duoc thiet ke de tien xu ly du lieu tho nuScenes tren Google Colab.")
         print(f"           Khong tim thay duong dan: {default_root}")
-        print("           Du an hien tai da co san trong so trong 'weights/', ban co the chay truc tiep Web Demo bang: .venv\\Scripts\\streamlit run src/app.py")
+        print("           Du an hien tai da co san trong so trong 'weights/', ban co the chay truc tiep Web Demo bang: python src/web_server.py")
     else:
         convert_nuscenes_to_yolo(dataroot=default_root)

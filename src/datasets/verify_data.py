@@ -212,4 +212,4 @@ if __name__ == "__main__":
     else:
         print("[THONG BAO] Thu muc du lieu train cuc bo 'data/' khong co san.")
         print("           Du an da huan luyen xong va luu trong so san trong 'weights/'.")
-        print("           Co the chay Web Demo bang: .venv\\Scripts\\streamlit run src/app.py")
+        print("           Co the chay Web Demo bang: python src/web_server.py")

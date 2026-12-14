@@ -1,4 +1,9 @@
 ========================================================================
+🏆 STAGE-4 OFFICIAL VALIDATION PEAK (results.csv, 1088px No-Mosaic):
+  • Precision : 78.31% | Recall: 67.61%
+  • mAP@50    : 74.54% | mAP@50-95: 38.97%
+  • Per-Class AP@50: Vehicle: 83.60% | TrafficLight: 70.28% | Pedestrian: 69.36%
+------------------------------------------------------------------------
 ⚡ STAGE-4 WEB-SPEED EVAL (imgsz=800):
   • Precision : 77.95% | Recall: 64.10%
   • mAP@50    : 70.94% | mAP@50-95: 36.91%
