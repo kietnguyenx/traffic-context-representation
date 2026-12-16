@@ -49,6 +49,7 @@ Dashcam Video Stream (FullHD / 4K)
 | **Stage 4 (Final)** | **HD No-Mosaic Polish (`1088px`, `51.15 MB`)** | **`78.31%`** | **`67.61%`** | **`74.54%`** | **`38.97%`** |
 
 - **Độ chính xác chi tiết từng lớp (`AP@50`):** `Vehicle`: **`83.60%`** | `Traffic Light`: **`70.28%`** | `Pedestrian`: **`69.36%`**.
+- **Lưu ý cấu hình triển khai thời gian thực:** Bảng trên đo độ chính xác đỉnh ngoại tuyến (*Offline Peak*) tại `1088px`; khi triển khai trực tuyến trên Web Dashboard, hệ thống suy luận ở lưới `832×480` FP16 (`conf=0.18`, `iou=0.62`) kết hợp `ByteTrack` để cân bằng tối ưu giữa độ chính xác và tốc độ thời gian thực.
 
 <p align="center">
   <img src="results/yolo12l_joint_bdd_nuscenes/results.png" width="56%" alt="YOLOv12-L Training Curves" />
@@ -59,7 +60,7 @@ Dashcam Video Stream (FullHD / 4K)
 
 ### 2.2. Phân đoạn ngữ nghĩa — `SegFormer-B2 (MiT-B2)`
 - **Tập dữ liệu huấn luyện:** **70,000 ảnh BDD100K** (khởi tạo từ trọng số `Cityscapes 1024×1024`, tối ưu bằng hàm mất mát kết hợp **Asymmetric Tversky + Lovász-Softmax IoU + Weighted Cross-Entropy + Model EMA** và hiệu chuẩn ngưỡng **Bayes Classifier-Bias Calibration**).
-- **Tập kiểm định (Strict Standard Evaluation):** **2,000 ảnh BDD100K Validation** (đo trực tiếp trên mặt nạ chuẩn, không hậu xử lý làm dày giả tạo):
+- **Tập kiểm định (Validation):** **2,000 ảnh BDD100K Validation** (mặt nạ vạch kẻ đường sử dụng `lane_dilate=2` để chuẩn hóa độ mảnh 1–2 px của nhãn gốc; hiệu chuẩn thiên vị đầu phân lớp *Classifier-Bias Calibration* cải thiện mIoU đơn tỷ lệ từ `75.05%` lên `76.30%`; khi triển khai Web thời gian thực chạy ở `768×432` FP16 không TTA):
 
 | Giai đoạn huấn luyện | Độ phân giải | Pixel Acc (PA) | Drivable IoU / Dice | Lane IoU / Dice | Mean IoU (`mIoU`) | Mean Dice |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -77,15 +78,16 @@ Dashcam Video Stream (FullHD / 4K)
 ### 2.3. Biểu diễn ngữ cảnh & Hiệu năng thời gian thực — `Traffic Context Engine`
 - **Tập kiểm thử thực tế:** **11 video hành trình FullHD / 2K / 4K** (`1,650 khung hình`), bao phủ đủ 4 trạng thái thời tiết/ánh sáng thực tế (*Nắng ráo, Mưa bão / Đường ướt, Sương mù / Kính mờ, Ban đêm*), chạy End-to-End trên **NVIDIA GeForce RTX 4050 Laptop GPU (6 GB VRAM, FP16)** ở chế độ đan xen (`det_interval=2, seg_interval=6`):
 
-| Thành phần trong Pipeline | Độ trễ TB (ms/frame) | Tỷ trọng thời gian | Ghi chú thực thi |
-| :--- | :---: | :---: | :--- |
-| **YOLOv12-L + ByteTrack** (`832×480` FP16) | `21.65 ms` | `66.13%` | Cấu hình `bytetrack_dashcam.yaml` tối ưu camera hành trình |
-| **SegFormer-B2 (MiT-B2)** (`768×432` FP16) | `7.87 ms` | `24.04%` | Trích xuất trực tiếp mặt nạ `Drivable Area` & `Lane Markings` |
-| **Traffic Context Engine** | **`1.053 ms`** | **`3.22%`** | Đồ thị không-thời gian $G_t=(V_t, E_t)$, TTC, làn xe & thời tiết quang học |
-| **HUD Visualizer** | `2.17 ms` | `6.63%` | Kết xuất 4 màu ngữ nghĩa & khử răng cưa vạch phân làn |
-| **Tổng End-to-End** | **`32.74 ms`** | **`30.5 FPS`** | Đạt đỉnh **`37.4 – 42.4 FPS`** trên các luồng video 1080p/4K |
+| Thành phần trong Pipeline | Độ trễ TB phân bổ (ms/frame) | Ghi chú thực thi & suy luận đơn lẻ |
+| :--- | :---: | :--- |
+| **YOLOv12-L + ByteTrack** (`832×480` FP16) | `21.65 ms` *(AC)* | Cấu hình `bytetrack_dashcam.yaml`, chạy nhịp chẵn `det_interval=2` (~`43 ms`/lần suy luận đơn) |
+| **SegFormer-B2 (MiT-B2)** (`768×432` FP16) | `7.87 ms` *(AC)* | Chạy nhịp lẻ `seg_interval=6` (~`47 ms`/lần suy luận đơn), không trùng nhịp YOLO |
+| **Traffic Context Engine** | **`1.053 ms`** *(3.22%)* | Đồ thị không-thời gian $G_t=(V_t, E_t)$, TTC vật lý $w/(dw/dt)$, làn xe & thời tiết quang học |
+| **HUD Visualizer** | `2.17 ms` *(6.63%)* | Kết xuất 4 màu ngữ nghĩa & khử răng cưa vạch phân làn |
+| **Tổng Compute End-to-End** | **`32.74 ms`** (**`30.5 FPS`**) | Đạt đỉnh **`37.4 – 42.4 FPS`** khi cắm nguồn AC (chi tiết `per-inference`, `p50/p95`, `decode`, `interval=1` & ablation xem tại `results/context_representation/FINAL_METRICS_SUMMARY.txt`) |
 
-- **Phân bố ngữ cảnh thực tế (11 video):** Trung bình `5.27` phương tiện/frame (đỉnh `12.89` xe & `6.00` người đi bộ/frame trên phố đông), tỷ lệ phân làn `31.4% Ego Lane / 68.6% Side Lanes`, phân bố mức độ rủi ro `SAFE 83.4% | CAUTION 16.4% | DANGER 0.2%`.
+- **Lưu ý phương pháp đo:** Độ trễ theo từng thành phần ở bảng trên là giá trị phân bổ trung bình trên mỗi khung hình nhờ cơ chế lập lịch đan xen (*Interleaved Scheduling*, `det_interval=2, seg_interval=6`); khi chạy trên nguồn pin hoặc tắt cache (`interval=1`), tốc độ giảm tương ứng theo công suất GPU và chi phí giải mã video 4K. Xem log đo chi tiết (`p50/p95`, `per-inference`, `decode_ms`, `interval=1` và *SegFormer Ablation*) tại `results/context_representation/FINAL_METRICS_SUMMARY.txt`.
+- **Phân bố ngữ cảnh thực tế (11 video):** Bao phủ đủ 4 điều kiện thời tiết (*Nắng ráo: 7, Ban đêm: 2, Mưa bão/Đường ướt: 1, Sương mù/Kính mờ: 1*), tỷ lệ phân làn `31.4% Ego Lane / 68.6% Side Lanes`.
 
 <p align="center">
   <img src="results/context_representation/context_benchmark_charts.png" width="98%" alt="Traffic Context Representation Benchmark Charts" />
@@ -189,6 +191,15 @@ Mỗi khung hình được chuẩn hóa thành đối tượng JSON có cấu tr
     "critical_alert": false,
     "risk_level": "SAFE",
     "active_warnings_count": 1
+  },
+  "scene_graph": {
+    "nodes": [
+      { "id": "ego", "type": "EgoVehicle", "weather": "Clear / Dry Road", "ttc_threshold": 1.8 },
+      { "id": "vehicle_3", "track_id": 3, "type": "Vehicle", "lane_position": "EGO_LANE", "distance": "MID", "risk_level": "LOW" }
+    ],
+    "edges": [
+      { "source": "ego", "target": "vehicle_3", "relation": "EGO_LANE", "distance": "MID", "in_drivable": true, "ttc": 4.2, "is_cut_in": false, "risk_level": "LOW" }
+    ]
   },
   "warnings": [
     "🟢 GREEN SIGNAL: Clear passage ahead."

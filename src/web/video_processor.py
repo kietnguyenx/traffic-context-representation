@@ -10,6 +10,9 @@ Kiến trúc 3 luồng Producer - GPU Worker - Async Writer cho FPS tối đa:
 import os
 import time
 import queue
+import shutil
+import logging
+import subprocess
 import tempfile
 import threading
 import asyncio
@@ -21,23 +24,89 @@ import numpy as np
 from .state import AppStateManager
 from .telemetry_service import TripTelemetryAccumulator, format_context_log_en
 
+logger = logging.getLogger(__name__)
 
-def _open_h264_writer(out_path: str, fps: float, size: tuple) -> cv2.VideoWriter:
-    """Mở VideoWriter ưu tiên codec H.264 tương thích trực tiếp thẻ <video> trên Chrome/Edge"""
-    writer = cv2.VideoWriter(
-        out_path,
-        cv2.CAP_MSMF,
-        cv2.VideoWriter_fourcc(*"H264"),
-        float(fps),
-        size,
-    )
-    if not writer.isOpened():
+
+class _FFmpegH264Writer:
+    """Fallback H.264 MP4 writer via ffmpeg pipe for Linux/Docker where OpenCV lacks CAP_MSMF/x264."""
+
+    def __init__(self, out_path: str, fps: float, size: tuple):
+        w, h = int(size[0]), int(size[1])
+        cmd = [
+            "ffmpeg", "-y",
+            "-f", "rawvideo",
+            "-vcodec", "rawvideo",
+            "-pix_fmt", "bgr24",
+            "-s", f"{w}x{h}",
+            "-r", f"{float(fps):.3f}",
+            "-i", "-",
+            "-an",
+            "-vcodec", "libx264",
+            "-preset", "veryfast",
+            "-crf", "23",
+            "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart",
+            out_path,
+        ]
+        self._proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+    def isOpened(self) -> bool:
+        return self._proc is not None and self._proc.poll() is None and self._proc.stdin is not None
+
+    def write(self, frame: np.ndarray) -> None:
+        if self.isOpened():
+            try:
+                self._proc.stdin.write(frame.tobytes())
+            except BrokenPipeError:
+                logger.warning("FFmpeg H.264 pipe closed unexpectedly while writing frame")
+
+    def release(self) -> None:
+        if self._proc is not None:
+            try:
+                if self._proc.stdin:
+                    self._proc.stdin.close()
+                self._proc.wait(timeout=30)
+            except Exception:
+                logger.exception("Error while closing FFmpeg H.264 writer")
+            finally:
+                self._proc = None
+
+
+def _open_h264_writer(out_path: str, fps: float, size: tuple):
+    """Mở VideoWriter ưu tiên codec H.264 tương thích trực tiếp thẻ <video> trên cả Windows và Linux/Docker"""
+    if os.name == "nt":
         writer = cv2.VideoWriter(
             out_path,
-            cv2.VideoWriter_fourcc(*"avc1"),
+            cv2.CAP_MSMF,
+            cv2.VideoWriter_fourcc(*"H264"),
             float(fps),
             size,
         )
+        if writer.isOpened():
+            try:
+                writer.set(cv2.VIDEOWRITER_PROP_QUALITY, 90)
+            except Exception:
+                pass
+            return writer
+    elif shutil.which("ffmpeg"):
+        try:
+            ff_writer = _FFmpegH264Writer(out_path, fps, size)
+            if ff_writer.isOpened():
+                return ff_writer
+        except Exception:
+            logger.exception("FFmpeg H.264 writer initialization failed; falling back to OpenCV")
+
+    writer = cv2.VideoWriter(
+        out_path,
+        cv2.VideoWriter_fourcc(*"avc1"),
+        float(fps),
+        size,
+    )
     if not writer.isOpened():
         writer = cv2.VideoWriter(
             out_path,

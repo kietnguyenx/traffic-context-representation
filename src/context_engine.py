@@ -5,16 +5,47 @@ Nhận diện và biểu diễn ngữ cảnh các nhân tố ảnh hưởng đ�
 
 """
 
+import logging
+from enum import Enum
 import numpy as np
 import cv2
+
+logger = logging.getLogger(__name__)
+
+
+class LanePosition(str, Enum):
+    EGO_LANE = "EGO_LANE"
+    LEFT_LANE = "LEFT_LANE"
+    RIGHT_LANE = "RIGHT_LANE"
+    OFF_ROAD = "OFF_ROAD"
+    OUT_OF_FRAME = "OUT_OF_FRAME"
+
+
+class DistanceTier(str, Enum):
+    NEAR = "NEAR"
+    MID = "MID"
+    FAR = "FAR"
+
+
+class ObjectRisk(str, Enum):
+    LOW = "LOW"
+    MEDIUM = "MEDIUM"
+    HIGH = "HIGH"
+    CRITICAL = "CRITICAL"
+
+
+class OverallRisk(str, Enum):
+    SAFE = "SAFE"
+    CAUTION = "CAUTION"
+    DANGER = "DANGER"
 
 
 class VehicleTrajectoryTracker:
     """
     Bộ theo dõi chuyển động không-thời gian (Spatio-Temporal Tracker)
-    - Quản lý lịch sử tọa độ (FIFO Buffer, tối đa 25 khung hình)
-    - Khử rung lắc BBox bằng bộ lọc mượt hàm mũ (EMA)
-    - Ước lượng vận tốc tương đối vx, vy (pixel/giây) và trạng thái chuyển động
+    - Quản lý lịch sử tọa độ và bề rộng BBox trên các khung hình detection mới (fresh frames)
+    - Ước lượng vận tốc tương đối chuẩn hóa theo kích thước khung hình & dt
+    - Tính TTC theo công thức vật lý chính xác TTC = w / (dw/dt) bằng hồi quy tuyến tính trượt (0.5s - 1.0s)
     - Phát hiện xe chuyển từ làn bên vào làn chính (Lane Change Detection)
     - Tự động dọn dẹp các ID xe đã rời khỏi khung hình
     """
@@ -28,59 +59,95 @@ class VehicleTrajectoryTracker:
         """Xóa sạch bộ đệm theo dõi khi nạp video mới"""
         self.tracks.clear()
 
-    def update(self, track_id, bottom_center, area, lane_pos, distance, frame_idx, frame_shape):
+    def update(
+        self,
+        track_id,
+        bottom_center,
+        bbox_width,
+        lane_pos,
+        distance,
+        frame_idx,
+        frame_shape,
+        is_fresh_detection=True,
+    ):
         """
-        Cập nhật vị trí mới của vật thể và tính toán quỹ đạo / vận tốc / dự báo tương lai.
+        Cập nhật vị trí mới của vật thể và tính toán quỹ đạo / vận tốc / TTC.
+        Chỉ cập nhật lịch sử và hồi quy TTC trên khung hình có detection mới (tránh nhiễu từ detection cache).
         """
         if track_id is None or track_id == -1:
             return {
                 "trajectory": [],
                 "predicted_trajectory": [],
-                "velocity": {"vx": 0.0, "vy": 0.0, "speed": 0.0},
-                "motion_state": "Không xác định",
+                "velocity": {"vx": 0.0, "vy": 0.0, "speed": 0.0, "vx_norm": 0.0, "vy_norm": 0.0},
+                "motion_state": "UNKNOWN",
                 "is_cut_in": False,
                 "cut_in_reason": "",
-                "smoothed_ttc": float('inf')
+                "ttc": float("inf"),
             }
 
-        h_f, w_f = frame_shape[:2]
+        h_f, w_f = max(1, int(frame_shape[0])), max(1, int(frame_shape[1]))
         x_curr, y_curr = float(bottom_center[0]), float(bottom_center[1])
+        w_curr = max(1.0, float(bbox_width))
 
         # Dọn dẹp các track đã biến mất quá 30 frames (Garbage Collection)
-        dead_ids = [tid for tid, tdata in self.tracks.items() if frame_idx - tdata.get("last_frame", frame_idx) > 30]
+        dead_ids = [
+            tid for tid, tdata in self.tracks.items()
+            if frame_idx - tdata.get("last_frame", frame_idx) > 30
+        ]
         for tid in dead_ids:
             del self.tracks[tid]
 
         if track_id not in self.tracks:
-            # Khởi tạo bản ghi mới
             self.tracks[track_id] = {
-                "history": [(x_curr, y_curr, area, frame_idx)],
+                "history": [(x_curr, y_curr, w_curr, frame_idx)],
                 "vx": 0.0,
                 "vy": 0.0,
+                "vx_norm": 0.0,
+                "vy_norm": 0.0,
                 "last_frame": frame_idx,
                 "last_lane": lane_pos,
-                "motion_state": "Đang theo dõi",
+                "motion_state": "TRACKING",
                 "is_cut_in": False,
                 "cut_in_reason": "",
-                "smoothed_ttc": float('inf')
+                "ttc": float("inf"),
             }
             return {
                 "trajectory": [(int(x_curr), int(y_curr))],
                 "predicted_trajectory": [],
-                "velocity": {"vx": 0.0, "vy": 0.0, "speed": 0.0},
-                "motion_state": "Đang theo dõi",
+                "velocity": {"vx": 0.0, "vy": 0.0, "speed": 0.0, "vx_norm": 0.0, "vy_norm": 0.0},
+                "motion_state": "TRACKING",
                 "is_cut_in": False,
                 "cut_in_reason": "",
-                "smoothed_ttc": float('inf')
+                "ttc": float("inf"),
             }
 
         t_data = self.tracks[track_id]
         history = t_data["history"]
-        prev_x, prev_y, prev_area, prev_f = history[-1]
+
+        # Nếu là khung hình tái sử dụng cache detection (det_interval > 1), giữ nguyên động học & TTC đã tính
+        if not is_fresh_detection:
+            t_data["last_frame"] = frame_idx
+            return {
+                "trajectory": [(int(pt[0]), int(pt[1])) for pt in history],
+                "predicted_trajectory": [],
+                "velocity": {
+                    "vx": round(t_data["vx"], 1),
+                    "vy": round(t_data["vy"], 1),
+                    "speed": round(float(np.hypot(t_data["vx"], t_data["vy"])), 1),
+                    "vx_norm": round(t_data["vx_norm"], 4),
+                    "vy_norm": round(t_data["vy_norm"], 4),
+                },
+                "motion_state": t_data["motion_state"],
+                "is_cut_in": t_data["is_cut_in"],
+                "cut_in_reason": t_data["cut_in_reason"],
+                "ttc": t_data["ttc"],
+            }
+
+        prev_x, prev_y, _prev_w, prev_f = history[-1]
         delta_f = max(1, frame_idx - prev_f)
         dt = delta_f / self.fps
 
-        # 1. Tính toán vận tốc tức thời thô và làm mượt bằng EMA
+        # 1. Tính toán vận tốc tức thời và làm mượt một tầng bằng EMA
         raw_vx = (x_curr - prev_x) / dt
         raw_vy = (y_curr - prev_y) / dt
 
@@ -88,68 +155,83 @@ class VehicleTrajectoryTracker:
         vx = alpha_v * raw_vx + (1.0 - alpha_v) * t_data["vx"]
         vy = alpha_v * raw_vy + (1.0 - alpha_v) * t_data["vy"]
         speed = float(np.hypot(vx, vy))
+        vx_norm = vx / float(w_f)
+        vy_norm = vy / float(h_f)
 
         t_data["vx"] = vx
         t_data["vy"] = vy
+        t_data["vx_norm"] = vx_norm
+        t_data["vy_norm"] = vy_norm
         t_data["last_frame"] = frame_idx
 
-        # Cập nhật bộ đệm lịch sử
-        history.append((x_curr, y_curr, area, frame_idx))
+        history.append((x_curr, y_curr, w_curr, frame_idx))
         if len(history) > self.max_history:
             history.pop(0)
 
-        # 2. Phân loại trạng thái động học (Motion State)
-        if vy > 40.0 and distance in ["Gan", "Vua"]:
-            motion_state = "Đang áp sát nhanh (Closing In)"
-        elif vy < -30.0:
-            motion_state = "Đang tách xa (Moving Away)"
-        elif vx > w_f * 0.035:
-            motion_state = "Chuyển làn phải (Swerving Right)"
-        elif vx < -w_f * 0.035:
-            motion_state = "Chuyển làn trái (Swerving Left)"
+        # 2. Phân loại trạng thái động học với ngưỡng chuẩn hóa theo kích thước khung hình & dt
+        if vy_norm > 0.075 and distance in (DistanceTier.NEAR, DistanceTier.MID):
+            motion_state = "CLOSING_IN"
+        elif vy_norm < -0.055:
+            motion_state = "MOVING_AWAY"
+        elif vx_norm > 0.035:
+            motion_state = "SWERVING_RIGHT"
+        elif vx_norm < -0.035:
+            motion_state = "SWERVING_LEFT"
         else:
-            motion_state = "Tốc độ ổn định (Cruising)"
+            motion_state = "CRUISING"
         t_data["motion_state"] = motion_state
 
         # 3. Phát hiện chuyển làn trực tiếp vào làn chính (Lane Change Detection)
         is_cut_in = False
         cut_in_reason = ""
         prev_lane = t_data.get("last_lane", lane_pos)
-        if ("lan trai" in prev_lane.lower() or "lan phai" in prev_lane.lower()) and ("cung lan" in lane_pos.lower()):
-            if distance in ["Gan", "Vua"]:
+        if prev_lane in (LanePosition.LEFT_LANE, LanePosition.RIGHT_LANE) and lane_pos == LanePosition.EGO_LANE:
+            if distance in (DistanceTier.NEAR, DistanceTier.MID):
                 is_cut_in = True
-                cut_in_reason = f"Xe #{track_id} chuyển từ {prev_lane} vào làn chính"
+                cut_in_reason = f"Vehicle #{track_id} entering ego lane from {prev_lane.value}"
 
         t_data["last_lane"] = lane_pos
         t_data["is_cut_in"] = is_cut_in
         t_data["cut_in_reason"] = cut_in_reason
 
-        # 4. Làm mượt chỉ số TTC tương đối (Smoothed Relative TTC)
-        smoothed_ttc = float('inf')
-        if len(history) >= 2 and area > history[0][2]:
-            old_pt = history[-min(len(history), 4)]
-            d_area = area - old_pt[2]
-            d_frames = frame_idx - old_pt[3]
-            if d_frames > 0 and d_area > 0:
-                rate = d_area / d_frames
-                raw_ttc = (area / rate) / self.fps
-                prev_ttc = t_data.get("smoothed_ttc", float('inf'))
-                if prev_ttc != float('inf'):
-                    smoothed_ttc = 0.45 * raw_ttc + 0.55 * prev_ttc
-                else:
-                    smoothed_ttc = raw_ttc
-                t_data["smoothed_ttc"] = smoothed_ttc
+        # 4. Ước lượng TTC vật lý bằng hồi quy tuyến tính chiều rộng BBox trên cửa sổ trượt 0.5s - 1.0s:
+        #    Vì w ~ 1/Z => dw/dt = -w * (v_rel / Z) => TTC = w / (dw/dt) (tương đương 2*A / (dA/dt))
+        ttc = float("inf")
+        max_window_frames = max(6, int(round(1.0 * self.fps)))
+        min_span_sec = 0.25
+        win_pts = [pt for pt in history if (frame_idx - pt[3]) <= max_window_frames]
+        if len(win_pts) >= 3:
+            ts = np.array([(pt[3] - win_pts[0][3]) / self.fps for pt in win_pts], dtype=np.float64)
+            ws = np.array([pt[2] for pt in win_pts], dtype=np.float64)
+            span_sec = float(ts[-1] - ts[0])
+            if span_sec >= min_span_sec:
+                t_mean = float(np.mean(ts))
+                w_mean = float(np.mean(ws))
+                var_t = float(np.sum((ts - t_mean) ** 2))
+                if var_t > 1e-6 and w_mean > 4.0:
+                    dw_dt = float(np.sum((ts - t_mean) * (ws - w_mean)) / var_t)
+                    rel_rate = dw_dt / w_curr
+                    # Ngưỡng chống nhiễu: yêu cầu chiều rộng tăng ít nhất 4%/giây
+                    if dw_dt > 0.0 and rel_rate >= 0.04:
+                        ttc = float(w_curr / dw_dt)
 
+        t_data["ttc"] = ttc
         trajectory_pts = [(int(pt[0]), int(pt[1])) for pt in history]
 
         return {
             "trajectory": trajectory_pts,
             "predicted_trajectory": [],
-            "velocity": {"vx": round(vx, 1), "vy": round(vy, 1), "speed": round(speed, 1)},
+            "velocity": {
+                "vx": round(vx, 1),
+                "vy": round(vy, 1),
+                "speed": round(speed, 1),
+                "vx_norm": round(vx_norm, 4),
+                "vy_norm": round(vy_norm, 4),
+            },
             "motion_state": motion_state,
             "is_cut_in": is_cut_in,
             "cut_in_reason": cut_in_reason,
-            "smoothed_ttc": smoothed_ttc
+            "ttc": ttc,
         }
 
 
@@ -162,7 +244,6 @@ class TrafficContextEngine:
 
     def __init__(self, fps=30):
         self.fps = fps
-        self.prev_boxes = {}   # Lưu trữ: track_id -> (area, frame_idx)
         self.tracker = VehicleTrajectoryTracker(fps=fps, max_history=25)
         self._cached_env_info = None
         self._last_env_frame = -999
@@ -171,7 +252,6 @@ class TrafficContextEngine:
 
     def reset(self):
         """Đặt lại trạng thái các bộ đệm khi bắt đầu video mới"""
-        self.prev_boxes.clear()
         self.tracker.reset()
         self._cached_env_info = None
         self._last_env_frame = -999
@@ -240,7 +320,7 @@ class TrafficContextEngine:
                     is_rain = True
 
             except Exception:
-                pass
+                logger.exception("Optical environment assessment failed on frame %d", frame_idx)
 
         # 1. Tình trạng vật lý của ống kính camera
         if blur_var < 55.0:
@@ -354,13 +434,13 @@ class TrafficContextEngine:
                 elif max_cnt == cnt_green:
                     return "Green"
         except Exception:
-            pass
+            logger.exception("Traffic light HSV color classification failed")
 
         return "Unknown"
 
     def estimate_distance(self, bbox, frame_shape, obj_class="Vehicle"):
         """
-        Ước lượng khoảng cách tương đối (Gần / Vừa / Xa) dựa trên vị trí và kích thước BBox.
+        Ước lượng khoảng cách tương đối (NEAR / MID / FAR) dựa trên vị trí và kích thước BBox.
         - Với Vehicle và Pedestrian: Dựa trên tọa độ y của điểm tiếp xúc mặt đường (đáy BBox).
         - Với Traffic Light: Dựa trên chiều cao tương đối của hộp bao trong khung hình.
         """
@@ -368,82 +448,63 @@ class TrafficContextEngine:
         x1, y1, x2, y2 = bbox
 
         if obj_class == "Traffic Light":
-            rel_height = (y2 - y1) / h
+            rel_height = (y2 - y1) / max(1, h)
             if rel_height >= 0.055:
-                return "Gan"
+                return DistanceTier.NEAR
             elif rel_height >= 0.022:
-                return "Vua"
+                return DistanceTier.MID
             else:
-                return "Xa"
+                return DistanceTier.FAR
         else:
-            rel_y = y2 / h
-            rel_h = (y2 - y1) / h
+            rel_y = y2 / max(1, h)
+            rel_h = (y2 - y1) / max(1, h)
             if rel_y > 0.74 or rel_h > 0.30:
-                return "Gan"
+                return DistanceTier.NEAR
             elif rel_y > 0.56 or rel_h > 0.14:
-                return "Vua"
+                return DistanceTier.MID
             else:
-                return "Xa"
-
-    def estimate_ttc(self, track_id, current_area, current_frame):
-        """
-        Tính toán chỉ số Thời gian tới va chạm (TTC - Time To Collision)
-        dựa trên tốc độ tăng diện tích của Bounding Box qua các frame:
-            area_rate = (current_area - prev_area) / delta_frames
-            TTC = (current_area / area_rate) / fps
-        """
-        ttc = float('inf')
-        if track_id in self.prev_boxes:
-            prev_area, prev_frame = self.prev_boxes[track_id]
-            delta_frames = current_frame - prev_frame
-            if delta_frames > 0 and current_area > prev_area:
-                area_rate = (current_area - prev_area) / delta_frames
-                if area_rate > 0:
-                    ttc = (current_area / area_rate) / self.fps
-
-        # Cập nhật thông tin frame hiện tại
-        self.prev_boxes[track_id] = (current_area, current_frame)
-        return ttc
+                return DistanceTier.FAR
 
     def check_in_drivable(self, point, drivable_mask):
         """
         Kiểm tra điểm tiếp xúc mặt đường (chân BBox) có nằm trong vùng di chuyển (Drivable Area) không.
-        Lấy mẫu vùng cửa sổ 5x5 xung quanh điểm để tăng khả năng chịu nhiễu biên.
+        Lấy mẫu vùng tiếp xúc lốp-mặt đường (mở rộng xuống dưới vài pixel để bù bóng gầm xe che khuất mặt đường).
         """
         if drivable_mask is None or drivable_mask.size == 0:
             return True  # Mặc định an toàn nếu chưa nạp mask
 
-        x, y = int(point[0]), int(point[1])
         h, w = drivable_mask.shape[:2]
+        x = max(0, min(w - 1, int(point[0])))
+        y = max(0, min(h - 1, int(point[1])))
 
-        if 0 <= x < w and 0 <= y < h:
-            y_min = max(0, y - 2)
-            y_max = min(h, y + 3)
-            x_min = max(0, x - 2)
-            x_max = min(w, x + 3)
-            patch = drivable_mask[y_min:y_max, x_min:x_max]
-            return bool(np.any(patch > 0))
-        return False
+        y_min = max(0, y - 3)
+        y_max = min(h, y + 12)
+        x_min = max(0, x - 6)
+        x_max = min(w, x + 7)
+        patch = drivable_mask[y_min:y_max, x_min:x_max]
+        return bool(np.any(patch > 0))
 
-    def determine_lane_position(self, bottom_point, lane_mask, drivable_mask=None, bbox=None):
+    def determine_lane_position(self, bottom_point, lane_mask, drivable_mask=None, bbox=None, frame_shape=None):
         """
-        Xác định vị trí làn xe tương đối so với xe Ego (Cung lan / Lan trai / Lan phai)
-        kết hợp mô hình nón phối cảnh thích ứng mặt đường (Dynamic Drivable Corridor),
-        độ phủ ngang hộp bao (BBox Horizontal Overlap) và vạch kẻ làn SegFormer.
+        Xác định vị trí làn xe tương đối so với xe Ego (EGO_LANE / LEFT_LANE / RIGHT_LANE).
+        Ưu tiên dùng vạch kẻ làn từ SegFormer làm nguồn chính để định biên làn Ego;
+        chỉ dùng hình thang phối cảnh thích ứng mặt đường làm dự phòng khi vạch làn bị mờ hoặc khuất.
         """
-        x, y = int(bottom_point[0]), int(bottom_point[1])
         ref_mask = lane_mask if (lane_mask is not None and lane_mask.size > 0) else drivable_mask
-        if ref_mask is None or ref_mask.size == 0:
-            return "Cung lan"
+        if ref_mask is not None and ref_mask.size > 0:
+            h, w = ref_mask.shape[:2]
+        elif frame_shape is not None:
+            h, w = int(frame_shape[0]), int(frame_shape[1])
+        else:
+            return LanePosition.EGO_LANE
 
-        h, w = ref_mask.shape[:2]
-        if not (0 <= y < h and 0 <= x < w):
-            return "Ngoai khung hinh"
+        x = max(0, min(w - 1, int(bottom_point[0])))
+        y = max(0, min(h - 1, int(bottom_point[1])))
 
         bw = float(bbox[2] - bbox[0]) if (bbox is not None and bbox[2] > bbox[0]) else (w * 0.06)
         x_bottom = w * 0.50
 
-        # 1. Trích xuất hình học mặt đường từ drivable_mask (chỉ lấy lát cắt ngang siêu tốc)
+        # 1. Trích xuất hình học mặt đường từ drivable_mask (lát cắt ngang + điểm tụ dự phòng)
         road_center = None
         road_w = None
         vp_x = None
@@ -461,7 +522,6 @@ class TrafficContextEngine:
                 road_w = road_right - road_left
                 road_center = (road_left + road_right) / 2.0
 
-            # Ước lượng Điểm tụ động từ 2 cạnh biên mặt đường (Cache theo đối tượng drivable_mask)
             if id(drivable_mask) == self._last_drivable_id:
                 vp_x, vp_y = self._cached_vp
             else:
@@ -491,11 +551,11 @@ class TrafficContextEngine:
                                     vp_x = max(w * 0.36, min(w * 0.64, cand_vp_x))
                                 vp_y = max(h * 0.32, min(h * 0.58, cand_vp_y))
                     except Exception:
-                        pass
+                        logger.debug("Vanishing point polyfit skipped due to degenerate edge geometry")
                 self._last_drivable_id = id(drivable_mask)
                 self._cached_vp = (vp_x, vp_y)
 
-        # 2. Xác định tâm hành lang Ego tại y (ego_path_x) và bề rộng làn theo phối cảnh chuẩn (Perspective Lane Width)
+        # 2. Hành lang phối cảnh dự phòng (Fallback Corridor)
         y_ref = vp_y if vp_y is not None else (h * 0.40)
         t = max(0.0, min(1.0, (y - y_ref) / max(1.0, h - y_ref)))
         perspective_half_w = w * (0.024 + 0.146 * t)
@@ -514,7 +574,7 @@ class TrafficContextEngine:
         ego_left_bound = ego_path_x - half_ego_width
         ego_right_bound = ego_path_x + half_ego_width
 
-        # 3. Quét vạch kẻ làn SegFormer nếu có (neo biên làn theo vạch phân làn gần tâm Ego nhất)
+        # 3. Ưu tiên vạch kẻ làn SegFormer làm nguồn biên làn chính (khi có vạch kẹp hai bên hoặc một bên)
         if lane_mask is not None and lane_mask.size > 0:
             y_top = max(0, y - 12)
             y_bot = min(h, y + 13)
@@ -534,14 +594,19 @@ class TrafficContextEngine:
                         cluster = [idx]
                 lanes_x.append(int(np.mean(cluster)))
 
-                min_d = half_ego_width * 0.45
-                max_d = half_ego_width * 1.45
+                min_d = half_ego_width * 0.30
+                max_d = half_ego_width * 1.80
                 left_lines = [lx for lx in lanes_x if (ego_path_x - max_d) <= lx <= (ego_path_x - min_d)]
                 right_lines = [lx for lx in lanes_x if (ego_path_x + min_d) <= lx <= (ego_path_x + max_d)]
-                if left_lines:
+                if left_lines and right_lines:
                     ego_left_bound = float(max(left_lines))
-                if right_lines:
                     ego_right_bound = float(min(right_lines))
+                elif left_lines:
+                    ego_left_bound = float(max(left_lines))
+                    ego_right_bound = ego_left_bound + 2.0 * half_ego_width
+                elif right_lines:
+                    ego_right_bound = float(min(right_lines))
+                    ego_left_bound = ego_right_bound - 2.0 * half_ego_width
 
         # 4. Kiểm tra tọa độ tâm chân xe và độ phủ ngang của Bounding Box với hành lang Ego
         if bbox is not None and bbox[2] > bbox[0]:
@@ -549,21 +614,58 @@ class TrafficContextEngine:
             overlap = max(0.0, min(bx2, ego_right_bound) - max(bx1, ego_left_bound))
             overlap_ratio = overlap / max(1.0, bx2 - bx1)
             if (ego_left_bound <= x <= ego_right_bound) or (overlap_ratio >= 0.48):
-                return "Cung lan"
+                return LanePosition.EGO_LANE
 
         if x < ego_left_bound:
-            return "Lan trai"
+            return LanePosition.LEFT_LANE
         elif x > ego_right_bound:
-            return "Lan phai"
-        return "Cung lan"
+            return LanePosition.RIGHT_LANE
+        return LanePosition.EGO_LANE
 
-    def process_frame(self, detections, masks=None, weather_label="Nang rao", frame_idx=0, frame_shape=(384, 640), raw_frame=None):
+    @staticmethod
+    def _is_rider_on_vehicle(ped_bbox, vehicle_bboxes):
         """
-        Hợp nhất đối tượng phát hiện (YOLO) và mặt nạ phân đoạn (SegFormer) để biểu diễn ngữ cảnh giao thông:
-        - Nhận diện điều kiện thời tiết & ánh sáng.
+        Phát hiện người đi bộ thực chất là người điều khiển xe hai bánh (rider trên xe máy/xe đạp)
+        dựa trên độ chồng lấp hình học với BBox phương tiện, giúp tránh báo động giả PCW ở giao thông Việt Nam.
+        """
+        px1, py1, px2, py2 = ped_bbox
+        p_w = max(1.0, float(px2 - px1))
+        p_h = max(1.0, float(py2 - py1))
+        p_area = p_w * p_h
+        p_cx = (px1 + px2) * 0.5
+
+        for vx1, vy1, vx2, vy2 in vehicle_bboxes:
+            v_h = max(1.0, float(vy2 - vy1))
+            ix1, iy1 = max(px1, vx1), max(py1, vy1)
+            ix2, iy2 = min(px2, vx2), min(py2, vy2)
+            if ix2 > ix1 and iy2 > iy1:
+                inter_area = float((ix2 - ix1) * (iy2 - iy1))
+                horiz_overlap = float(ix2 - ix1) / p_w
+                # BBox người chồng >= 25% lên xe hoặc ngồi trực tiếp phía trên thân xe hai bánh
+                if (inter_area / p_area) >= 0.25:
+                    return True
+                if horiz_overlap >= 0.45 and (vx1 <= p_cx <= vx2) and (py2 <= vy2 + 0.15 * v_h):
+                    return True
+        return False
+
+    def process_frame(
+        self,
+        detections,
+        masks=None,
+        weather_label="Nang rao",
+        frame_idx=0,
+        frame_shape=(384, 640),
+        raw_frame=None,
+        is_fresh_detection=True,
+    ):
+        """
+        Hợp nhất đối tượng phát hiện (YOLO) và mặt nạ phân đoạn (SegFormer) thành đồ thị ngữ cảnh
+        không gian – thời gian G_t = (V_t, E_t):
+        - Nhận diện điều kiện thời tiết & ánh sáng quang học.
         - Xác định vị trí làn đường, lòng đường và khoảng cách tương đối.
+        - Ước lượng TTC vật lý theo chiều rộng BBox trên khung hình detection mới.
         - Phân tích màu đèn tín hiệu giao thông (Đỏ, Vàng, Xanh).
-        - Phát cảnh báo va chạm phía trước (FCW) và người đi bộ trên lòng đường (PCW).
+        - Phát cảnh báo va chạm phía trước (FCW) và người đi bộ trên lòng đường (PCW, có lọc Rider).
         """
         h, w = frame_shape[:2]
         masks = masks or {}
@@ -575,6 +677,17 @@ class TrafficContextEngine:
         active_weather = env_info["weather"]
         ttc_threshold = env_info["ttc_threshold"]
         camera_status = env_info["camera_status"]
+
+        graph_nodes = [
+            {
+                "id": "ego",
+                "type": "EgoVehicle",
+                "weather": active_weather,
+                "lighting": env_info["lighting"],
+                "ttc_threshold": ttc_threshold,
+            }
+        ]
+        graph_edges = []
 
         context_data = {
             "frame": frame_idx,
@@ -595,14 +708,17 @@ class TrafficContextEngine:
                 "traffic_light_distance": None,
                 "cut_in_detected": False,
                 "emergency_brake": False,
-                "risk_level": "An toan",
+                "risk_level": OverallRisk.SAFE.value,
                 "active_warnings_count": 0
+            },
+            "scene_graph": {
+                "nodes": graph_nodes,
+                "edges": graph_edges,
             },
             "warnings": [],
             "objects": []
         }
 
-        # Đưa khuyến nghị môi trường vào danh sách cảnh báo nếu có
         if env_info["is_camera_compromised"]:
             context_data["warnings"].append(
                 f"📹 CẢNH BÁO TẦM NHÌN: Ống kính camera {camera_status.lower()} - Đề nghị quan sát cẩn trọng!"
@@ -611,6 +727,10 @@ class TrafficContextEngine:
             context_data["warnings"].append(
                 f"🌧️ CẢNH BÁO THỜI TIẾT: {env_info['advisory']}"
             )
+
+        vehicle_bboxes = [
+            d.get("bbox", [0, 0, 0, 0]) for d in detections if d.get("class", "Vehicle") == "Vehicle"
+        ]
 
         vehicles_count = 0
         pedestrians_count = 0
@@ -628,117 +748,123 @@ class TrafficContextEngine:
             x1, y1, x2, y2 = bbox
 
             bottom_center = ((x1 + x2) / 2.0, float(y2))
-            area = max(1, (x2 - x1) * (y2 - y1))
+            bbox_w = max(1.0, float(x2 - x1))
 
             distance = self.estimate_distance(bbox, (h, w), obj_class=obj_class)
             if obj_class == "Traffic Light":
                 is_in_road = False
-                lane_pos = "Ngoai duong"
+                lane_pos = LanePosition.OFF_ROAD
             elif obj_class == "Pedestrian":
                 is_in_road = self.check_in_drivable(bottom_center, drivable_mask)
-                lane_pos = self.determine_lane_position(bottom_center, lane_mask, drivable_mask=drivable_mask, bbox=bbox) if is_in_road else "Ngoai duong"
+                lane_pos = (
+                    self.determine_lane_position(bottom_center, lane_mask, drivable_mask=drivable_mask, bbox=bbox, frame_shape=(h, w))
+                    if is_in_road else LanePosition.OFF_ROAD
+                )
             else:
                 is_in_road = self.check_in_drivable(bottom_center, drivable_mask)
-                lane_pos = self.determine_lane_position(bottom_center, lane_mask, drivable_mask=drivable_mask, bbox=bbox)
+                lane_pos = self.determine_lane_position(bottom_center, lane_mask, drivable_mask=drivable_mask, bbox=bbox, frame_shape=(h, w))
 
-            # Cập nhật Spatio-Temporal Trajectory Tracker
+            # Cập nhật Spatio-Temporal Trajectory Tracker (chỉ hồi quy TTC trên detection mới)
             track_info = self.tracker.update(
                 track_id=obj_id,
                 bottom_center=bottom_center,
-                area=area,
+                bbox_width=bbox_w,
                 lane_pos=lane_pos,
                 distance=distance,
                 frame_idx=frame_idx,
-                frame_shape=(h, w)
+                frame_shape=(h, w),
+                is_fresh_detection=is_fresh_detection,
             ) if obj_class == "Vehicle" else {
                 "trajectory": [(int(bottom_center[0]), int(bottom_center[1]))],
                 "predicted_trajectory": [],
-                "velocity": {"vx": 0.0, "vy": 0.0, "speed": 0.0},
-                "motion_state": "Người đi bộ" if obj_class == "Pedestrian" else "Cố định",
+                "velocity": {"vx": 0.0, "vy": 0.0, "speed": 0.0, "vx_norm": 0.0, "vy_norm": 0.0},
+                "motion_state": "PEDESTRIAN" if obj_class == "Pedestrian" else "STATIC",
                 "is_cut_in": False,
                 "cut_in_reason": "",
-                "smoothed_ttc": float('inf')
+                "ttc": float("inf"),
             }
 
-            ttc = float('inf')
+            ttc = float("inf")
             if obj_class == "Vehicle" and obj_id != -1:
-                ttc = self.estimate_ttc(obj_id, area, frame_idx)
-                # Khi xe có ít nhất 3 frame bám vết, ưu tiên lấy TTC đã khử nhiễu ổn định
-                if track_info.get("smoothed_ttc", float('inf')) != float('inf') and len(track_info.get("trajectory", [])) >= 3:
-                    ttc = track_info["smoothed_ttc"]
-                # Chống nhiễu BBox ở cự ly Xa (Dist: Far > 35m): dao động vài pixel ở xa không thể gây TTC < 3.2s
-                if distance == "Xa" and ttc != float('inf'):
+                ttc = track_info.get("ttc", float("inf"))
+                # Chống nhiễu BBox ở cự ly Xa (> 35m): dao động vài pixel ở xa không thể gây TTC < 3.5s
+                if distance == DistanceTier.FAR and ttc != float("inf"):
                     ttc = max(ttc, 3.5)
-                elif distance == "Vua" and y2 < h * 0.58 and ttc != float('inf'):
+                elif distance == DistanceTier.MID and y2 < h * 0.58 and ttc != float("inf"):
                     ttc = max(ttc, 1.8)
 
-            risk_level = "Thap"
+            risk_level = ObjectRisk.LOW
             is_cut_in = False
             cut_in_msg = ""
             tl_color = "Unknown"
+            is_rider = False
 
             # -------------------------------------------------------------
             # 1. Logic cho PHƯƠNG TIỆN (Vehicle) & Phát hiện TẠT ĐẦU (Cut-in)
             # -------------------------------------------------------------
-            is_same_lane = ("cung lan" in lane_pos.lower() or "giua" in lane_pos.lower())
+            is_same_lane = (lane_pos == LanePosition.EGO_LANE)
+            vy_norm = float(track_info.get("velocity", {}).get("vy_norm", 0.0))
             if obj_class == "Vehicle":
                 vehicles_count += 1
-                
-                # Kiểm tra hành vi tạt đầu xe qua Spatio-Temporal Trajectory Tracker
+
                 is_cut_in = track_info.get("is_cut_in", False)
                 cut_in_msg = track_info.get("cut_in_reason", "")
                 if is_cut_in:
                     cut_in_any = True
-                    risk_level = "Cao"
+                    risk_level = ObjectRisk.HIGH
                     context_data["warnings"].append(f"⚠️ CẢNH BÁO XE TẠT ĐẦU: {cut_in_msg}!")
 
-                # Phân cấp rủi ro va chạm phía trước (FCW) ở cự ly Gần hoặc Vừa sát đầu xe
+                # Phân cấp rủi ro va chạm phía trước (FCW):
+                # Không kích hoạt CRITICAL chỉ vì y2 > 0.82h khi xe đang đứng yên/kẹt xe (phải có TTC hữu hạn hoặc đang áp sát)
                 if is_in_road and is_same_lane:
-                    is_close_range = (distance == "Gan") or (distance == "Vua" and y2 > h * 0.62)
-                    if (is_close_range and ttc != float('inf') and ttc < 1.3) or (distance == "Gan" and ttc != float('inf') and ttc < 1.6) or (y2 > h * 0.82):
-                        risk_level = "Khan cap"
+                    is_close_range = (distance == DistanceTier.NEAR) or (distance == DistanceTier.MID and y2 > h * 0.62)
+                    is_imminent_bumper = (y2 > h * 0.82) and (ttc < 2.2 or vy_norm > 0.04)
+                    if (is_close_range and ttc < 1.3) or (distance == DistanceTier.NEAR and ttc < 1.6) or is_imminent_bumper:
+                        risk_level = ObjectRisk.CRITICAL
                         emergency_reasons.append(f"Xe #{obj_id} cùng làn ở cự ly rất gần (TTC: {ttc:.1f}s)")
-                        ttc_str = f"{ttc:.1f}s" if ttc != float('inf') else "K/c Gan"
+                        ttc_str = f"{ttc:.1f}s" if ttc != float("inf") else "K/c Gan"
                         context_data["warnings"].append(
-                            f"CẢNH BÁO VA CHẠM MỨC CAO (FCW): Xe #{obj_id} nguy cơ cao (TTC: {ttc_str}, Làn: {lane_pos})"
+                            f"CẢNH BÁO VA CHẠM MỨC CAO (FCW): Xe #{obj_id} nguy cơ cao (TTC: {ttc_str}, Làn: {lane_pos.value})"
                         )
-                    elif distance == "Gan" or (distance == "Vua" and ttc != float('inf') and ttc < ttc_threshold):
-                        risk_level = "Cao"
-                        ttc_str = f"{ttc:.1f}s" if ttc != float('inf') else "K/c Gan"
+                    elif distance == DistanceTier.NEAR or (distance == DistanceTier.MID and ttc < ttc_threshold):
+                        risk_level = ObjectRisk.HIGH
+                        ttc_str = f"{ttc:.1f}s" if ttc != float("inf") else "K/c Gan"
                         context_data["warnings"].append(
-                            f"CẢNH BÁO VA CHẠM (FCW): Xe #{obj_id} nguy cơ cao (TTC: {ttc_str}, Làn: {lane_pos})"
+                            f"CẢNH BÁO VA CHẠM (FCW): Xe #{obj_id} nguy cơ cao (TTC: {ttc_str}, Làn: {lane_pos.value})"
                         )
-                    elif distance == "Vua":
-                        risk_level = "Trung binh"
+                    elif distance == DistanceTier.MID:
+                        risk_level = ObjectRisk.MEDIUM
                 elif is_in_road and not is_same_lane:
                     if is_cut_in:
-                        risk_level = "Cao"
-                    elif distance == "Gan":
-                        risk_level = "Trung binh"
+                        risk_level = ObjectRisk.HIGH
+                    elif distance == DistanceTier.NEAR:
+                        risk_level = ObjectRisk.MEDIUM
 
             # -------------------------------------------------------------
-            # 2. Logic cho NGƯỜI ĐI BỘ (Pedestrian - PCW)
+            # 2. Logic cho NGƯỜI ĐI BỘ (Pedestrian - PCW, có bộ lọc Rider xe máy)
             # -------------------------------------------------------------
             elif obj_class == "Pedestrian":
                 pedestrians_count += 1
-                if is_in_road:
+                is_rider = self._is_rider_on_vehicle(bbox, vehicle_bboxes)
+                if is_in_road and not is_rider:
                     pedestrians_on_road += 1
-                    if distance == "Gan" or y2 > h * 0.65:
-                        risk_level = "Khan cap"
+                    if distance == DistanceTier.NEAR or y2 > h * 0.65:
+                        risk_level = ObjectRisk.CRITICAL
                         emergency_reasons.append(f"Người đi bộ #{obj_id} trên lòng đường ở cự ly GẦN")
                         context_data["warnings"].append(
-                            f"NGUY HIỂM MỨC CAO (PCW): Người đi bộ trên lòng đường! (ID #{obj_id}, K/c: {distance})"
+                            f"NGUY HIỂM MỨC CAO (PCW): Người đi bộ trên lòng đường! (ID #{obj_id}, K/c: {distance.value})"
                         )
                     else:
-                        risk_level = "Cao"
+                        risk_level = ObjectRisk.HIGH
                         context_data["warnings"].append(
-                            f"NGUY HIỂM (PCW): Người đi bộ trên lòng đường! (ID #{obj_id}, K/c: {distance})"
+                            f"NGUY HIỂM (PCW): Người đi bộ trên lòng đường! (ID #{obj_id}, K/c: {distance.value})"
                         )
-                elif distance == "Gan":
-                    risk_level = "Trung binh"
-                    context_data["warnings"].append(
-                        f"CHÚ Ý: Người đi bộ sát mép vỉa hè (ID #{obj_id})"
-                    )
+                elif distance == DistanceTier.NEAR:
+                    risk_level = ObjectRisk.MEDIUM
+                    if not is_rider:
+                        context_data["warnings"].append(
+                            f"CHÚ Ý: Người đi bộ sát mép vỉa hè (ID #{obj_id})"
+                        )
 
             # -------------------------------------------------------------
             # 3. Logic cho ĐÈN GIAO THÔNG (Traffic Light: Đỏ / Vàng / Xanh)
@@ -747,50 +873,79 @@ class TrafficContextEngine:
                 traffic_light_found = True
                 tl_color = self.detect_traffic_light_color(raw_frame, bbox)
                 traffic_light_color_main = tl_color
-                if traffic_light_dist is None or distance == "Gan" or (distance == "Vua" and traffic_light_dist == "Xa"):
+                if (
+                    traffic_light_dist is None
+                    or distance == DistanceTier.NEAR
+                    or (distance == DistanceTier.MID and traffic_light_dist == DistanceTier.FAR)
+                ):
                     traffic_light_dist = distance
 
                 if tl_color == "Red":
                     context_data["warnings"].append(
-                        f"🛑 TÍN HIỆU ĐÈN ĐỎ: Phát hiện đèn ĐỎ phía trước ({distance}) - Chuẩn bị dừng xe an toàn!"
+                        f"🛑 TÍN HIỆU ĐÈN ĐỎ: Phát hiện đèn ĐỎ phía trước ({distance.value}) - Chuẩn bị dừng xe an toàn!"
                     )
-                    if distance in ["Gan", "Vua"] and risk_level != "Khan cap":
-                        risk_level = "Cao"
+                    if distance in (DistanceTier.NEAR, DistanceTier.MID) and risk_level != ObjectRisk.CRITICAL:
+                        risk_level = ObjectRisk.HIGH
                 elif tl_color == "Yellow":
                     context_data["warnings"].append(
-                        f"🟡 TÍN HIỆU ĐÈN VÀNG: Đèn tín hiệu chuyển VÀNG ({distance}) - Giảm tốc độ giao lộ!"
+                        f"🟡 TÍN HIỆU ĐÈN VÀNG: Đèn tín hiệu chuyển VÀNG ({distance.value}) - Giảm tốc độ giao lộ!"
                     )
-                    if risk_level != "Khan cap":
-                        risk_level = "Trung binh"
+                    if risk_level != ObjectRisk.CRITICAL:
+                        risk_level = ObjectRisk.MEDIUM
                 elif tl_color == "Green":
                     if not any("ĐÈN XANH" in w for w in context_data["warnings"]):
-                        context_data["warnings"].append(f"🟢 TÍN HIỆU ĐÈN XANH: Tuyến đường thông suốt.")
+                        context_data["warnings"].append("🟢 TÍN HIỆU ĐÈN XANH: Tuyến đường thông suốt.")
                 else:
-                    if distance in ["Gan", "Vua"] and not any("giao thông" in w for w in context_data["warnings"]):
-                        context_data["warnings"].append(f"TÍN HIỆU: Phát hiện đèn giao thông phía trước (Khoảng cách: {distance})")
+                    if distance in (DistanceTier.NEAR, DistanceTier.MID) and not any("giao thông" in w for w in context_data["warnings"]):
+                        context_data["warnings"].append(f"TÍN HIỆU: Phát hiện đèn giao thông phía trước (Khoảng cách: {distance.value})")
 
-            # Mô tả ngắn cho đối tượng
-            desc_parts = [f"[{obj_class} #{obj_id}]", f"Làn: {lane_pos}", f"K/c: {distance}"]
+            # Xây dựng nút V_t và cạnh quan hệ E_t cho đồ thị ngữ cảnh G_t = (V_t, E_t)
+            node_id = f"{obj_class.lower().replace(' ', '_')}_{obj_id}"
+            graph_nodes.append({
+                "id": node_id,
+                "track_id": obj_id,
+                "type": obj_class,
+                "lane_position": lane_pos.value,
+                "distance": distance.value,
+                "in_drivable": bool(is_in_road),
+                "is_rider": bool(is_rider),
+                "traffic_light_color": tl_color if obj_class == "Traffic Light" else None,
+                "risk_level": risk_level.value,
+            })
+            edge_relation = "SIGNAL_AHEAD" if obj_class == "Traffic Light" else lane_pos.value
+            graph_edges.append({
+                "source": "ego",
+                "target": node_id,
+                "relation": edge_relation,
+                "distance": distance.value,
+                "in_drivable": bool(is_in_road),
+                "ttc": round(ttc, 2) if ttc != float("inf") else None,
+                "is_cut_in": bool(is_cut_in),
+                "risk_level": risk_level.value,
+            })
+
+            desc_parts = [f"[{obj_class} #{obj_id}]", f"Lane: {lane_pos.value}", f"Dist: {distance.value}"]
             if is_cut_in:
-                desc_parts.append("TẠT ĐẦU!")
+                desc_parts.append("LANE_CHANGE")
             if is_in_road:
-                desc_parts.append("Trong đường: Có")
-            if ttc != float('inf'):
+                desc_parts.append("OnRoad: Yes")
+            if ttc != float("inf"):
                 desc_parts.append(f"TTC: {ttc:.1f}s")
-            desc_parts.append(f"Rủi ro: {risk_level}")
+            desc_parts.append(f"Risk: {risk_level.value}")
             short_desc = " | ".join(desc_parts)
 
             context_data["objects"].append({
                 "id": obj_id,
                 "class": obj_class,
                 "bbox": bbox,
-                "lane_position": lane_pos,
-                "distance": distance,
+                "lane_position": lane_pos.value,
+                "distance": distance.value,
                 "in_drivable": bool(is_in_road),
+                "is_rider": bool(is_rider),
                 "is_cut_in": bool(is_cut_in),
                 "traffic_light_color": tl_color if obj_class == "Traffic Light" else None,
-                "ttc": round(ttc, 2) if ttc != float('inf') else None,
-                "risk_level": risk_level,
+                "ttc": round(ttc, 2) if ttc != float("inf") else None,
+                "risk_level": risk_level.value,
                 "velocity": track_info.get("velocity", {"vx": 0.0, "vy": 0.0, "speed": 0.0}),
                 "motion_state": track_info.get("motion_state", ""),
                 "description": short_desc
@@ -800,25 +955,24 @@ class TrafficContextEngine:
         # 4. ĐÁNH GIÁ TỔNG THỂ MỨC ĐỘ RỦI RO (RISK LEVEL)
         # -------------------------------------------------------------
         if len(emergency_reasons) > 0:
-            final_risk = "DANGER"
+            final_risk = OverallRisk.DANGER.value
             context_data["summary"]["emergency_brake"] = True
             context_data["warnings"].insert(
                 0, f"🚨 CẢNH BÁO NGUY HIỂM CẤP ĐỘ CAO: {'; '.join(emergency_reasons[:2])}!"
             )
-        elif any(o["risk_level"] in ["Cao", "Khan cap"] for o in context_data["objects"]) or cut_in_any:
-            final_risk = "CAUTION"
-        elif any(o["risk_level"] == "Trung binh" for o in context_data["objects"]):
-            final_risk = "CAUTION"
+        elif any(o["risk_level"] in (ObjectRisk.HIGH.value, ObjectRisk.CRITICAL.value) for o in context_data["objects"]) or cut_in_any:
+            final_risk = OverallRisk.CAUTION.value
+        elif any(o["risk_level"] == ObjectRisk.MEDIUM.value for o in context_data["objects"]):
+            final_risk = OverallRisk.CAUTION.value
         else:
-            final_risk = "SAFE"
+            final_risk = OverallRisk.SAFE.value
 
-        # Cập nhật block summary tổng kết
         context_data["summary"]["total_vehicles"] = vehicles_count
         context_data["summary"]["total_pedestrians"] = pedestrians_count
         context_data["summary"]["pedestrians_on_road"] = pedestrians_on_road
         context_data["summary"]["traffic_light_ahead"] = traffic_light_found
         context_data["summary"]["traffic_light_color"] = traffic_light_color_main
-        context_data["summary"]["traffic_light_distance"] = traffic_light_dist
+        context_data["summary"]["traffic_light_distance"] = traffic_light_dist.value if traffic_light_dist else None
         context_data["summary"]["cut_in_detected"] = cut_in_any
         context_data["summary"]["risk_level"] = final_risk
         context_data["summary"]["active_warnings_count"] = len(context_data["warnings"])

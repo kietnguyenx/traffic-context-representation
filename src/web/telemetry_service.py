@@ -76,15 +76,15 @@ def _translate_motion(raw: str) -> str:
     s = str(raw or "").lower()
     if "closing" in s or "ap sat" in s or "áp sát" in s:
         return "Closing In"
-    if "xa dan" in s or "xa dần" in s or "receding" in s:
+    if "moving_away" in s or "xa dan" in s or "xa dần" in s or "receding" in s:
         return "Receding"
-    if "chuyen lan" in s or "chuyển làn" in s or "lane" in s:
+    if "swerving" in s or "chuyen lan" in s or "chuyển làn" in s or "lane" in s:
         return "Lane Changing"
-    if "theo doi" in s or "theo dõi" in s or "track" in s:
+    if "track" in s or "theo doi" in s or "theo dõi" in s:
         return "Tracking"
-    if "nguoi di bo" in s or "người đi bộ" in s:
+    if "pedestrian" in s or "nguoi di bo" in s or "người đi bộ" in s:
         return "Pedestrian"
-    if "co dinh" in s or "cố định" in s:
+    if "static" in s or "co dinh" in s or "cố định" in s:
         return "Static"
     return "Steady Cruise"
 
@@ -176,6 +176,7 @@ def format_context_log_en(raw_log: Dict[str, Any]) -> Dict[str, Any]:
             "active_warnings_count": len(en_warnings),
             "fps": raw_sum.get("fps", 30.0),
         },
+        "scene_graph": raw_log.get("scene_graph", {"nodes": [], "edges": []}),
         "warnings": en_warnings,
         "objects": en_objects,
     }

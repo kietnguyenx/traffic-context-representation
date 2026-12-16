@@ -66,7 +66,8 @@ def benchmark_videos(video_paths, out_dir, max_frames_per_video=150):
         pipeline.fps = src_fps
         pipeline.engine.fps = src_fps
 
-        t_yolo, t_seg, t_ctx, t_vis, t_tot = [], [], [], [], []
+        t_dec, t_yolo, t_seg, t_ctx, t_vis, t_tot, t_tot_dec = [], [], [], [], [], [], []
+        t_yolo_inf, t_seg_inf = [], []
         veh_cnts, ped_cnts, tl_cnts = [], [], []
         risk_counts = {"SAFE": 0, "CAUTION": 0, "DANGER": 0}
         weather_counts = {}
@@ -76,10 +77,12 @@ def benchmark_videos(video_paths, out_dir, max_frames_per_video=150):
 
         frames_done = 0
         while frames_done < max_frames_per_video:
+            td0 = time.perf_counter()
             ok, raw = cap.read()
             if not ok:
                 break
             frame = cv2.resize(raw, (960, 540), interpolation=cv2.INTER_LINEAR)
+            td1 = time.perf_counter()
             h, w = frame.shape[:2]
 
             t0 = time.perf_counter()
@@ -94,22 +97,31 @@ def benchmark_videos(video_paths, out_dir, max_frames_per_video=150):
                 frame_idx=frames_done,
                 frame_shape=(h, w),
                 raw_frame=frame,
+                is_fresh_detection=pipeline.last_det_was_fresh,
             )
             t3 = time.perf_counter()
             _ = pipeline.draw_hud_visuals(frame=frame, detections=detections, masks=masks, context_log=ctx_log)
             t4 = time.perf_counter()
 
+            ms_d = (td1 - td0) * 1000.0
             ms_y = (t1 - t0) * 1000.0
             ms_s = (t2 - t1) * 1000.0
             ms_c = (t3 - t2) * 1000.0
             ms_v = (t4 - t3) * 1000.0
             ms_all = (t4 - t0) * 1000.0
+            ms_all_dec = ms_all + ms_d
 
+            t_dec.append(ms_d)
             t_yolo.append(ms_y)
             t_seg.append(ms_s)
+            if pipeline.last_det_was_fresh:
+                t_yolo_inf.append(ms_y)
+            if pipeline.last_seg_was_fresh:
+                t_seg_inf.append(ms_s)
             t_ctx.append(ms_c)
             t_vis.append(ms_v)
             t_tot.append(ms_all)
+            t_tot_dec.append(ms_all_dec)
 
             s = ctx_log.get("summary", {})
             veh_cnts.append(s.get("total_vehicles", 0))
@@ -134,9 +146,9 @@ def benchmark_videos(video_paths, out_dir, max_frames_per_video=150):
             for o in ctx_log.get("objects", []):
                 if o.get("class") == "Vehicle":
                     lp = str(o.get("lane_position", "")).lower()
-                    if "cung lan" in lp or "ego" in lp:
+                    if "ego" in lp or "cung lan" in lp:
                         ego_objs += 1
-                    elif "trai" in lp or "phai" in lp:
+                    elif "left" in lp or "right" in lp or "trai" in lp or "phai" in lp:
                         side_objs += 1
 
             timeline.append({
@@ -175,11 +187,17 @@ def benchmark_videos(video_paths, out_dir, max_frames_per_video=150):
             "fcw_frames": fcw_frames,
             "pcw_frames": pcw_frames,
             "lane_change_frames": lc_frames,
+            "decode_ms": round(float(np.mean(t_dec)), 2),
             "yolo_ms": round(float(np.mean(t_yolo)), 2),
+            "yolo_per_inf_ms": round(float(np.mean(t_yolo_inf)) if t_yolo_inf else 0.0, 2),
             "segformer_ms": round(float(np.mean(t_seg)), 2),
+            "seg_per_inf_ms": round(float(np.mean(t_seg_inf)) if t_seg_inf else 0.0, 2),
             "context_engine_ms": round(float(np.mean(t_ctx)), 3),
             "visualizer_ms": round(float(np.mean(t_vis)), 2),
             "total_ms": round(avg_tot_ms, 2),
+            "total_with_decode_ms": round(float(np.mean(t_tot_dec)), 2),
+            "p50_ms": round(float(np.percentile(t_tot, 50)), 2),
+            "p95_ms": round(float(np.percentile(t_tot, 95)), 2),
             "end_to_end_fps": round(1000.0 / max(avg_tot_ms, 0.1), 1),
         }
         summary_rows.append(row)
@@ -211,14 +229,71 @@ def benchmark_videos(video_paths, out_dir, max_frames_per_video=150):
         "fcw_frames": sum(r["fcw_frames"] for r in summary_rows),
         "pcw_frames": sum(r["pcw_frames"] for r in summary_rows),
         "lane_change_frames": sum(r["lane_change_frames"] for r in summary_rows),
+        "decode_ms": round(float(np.mean([r["decode_ms"] for r in summary_rows])), 2),
         "yolo_ms": round(float(np.mean([r["yolo_ms"] for r in summary_rows])), 2),
+        "yolo_per_inf_ms": round(float(np.mean([r["yolo_per_inf_ms"] for r in summary_rows])), 2),
         "segformer_ms": round(float(np.mean([r["segformer_ms"] for r in summary_rows])), 2),
+        "seg_per_inf_ms": round(float(np.mean([r["seg_per_inf_ms"] for r in summary_rows])), 2),
         "context_engine_ms": round(float(np.mean([r["context_engine_ms"] for r in summary_rows])), 3),
         "visualizer_ms": round(float(np.mean([r["visualizer_ms"] for r in summary_rows])), 2),
         "total_ms": round(float(np.mean([r["total_ms"] for r in summary_rows])), 2),
+        "total_with_decode_ms": round(float(np.mean([r["total_with_decode_ms"] for r in summary_rows])), 2),
+        "p50_ms": round(float(np.mean([r["p50_ms"] for r in summary_rows])), 2),
+        "p95_ms": round(float(np.mean([r["p95_ms"] for r in summary_rows])), 2),
         "end_to_end_fps": round(1000.0 / max(float(np.mean([r["total_ms"] for r in summary_rows])), 0.1), 1),
     }
     all_rows = summary_rows + [avg_row]
+
+    # 1b. Non-cached (interval=1) + SegFormer Ablation on first 3 videos (50 frames each)
+    ablation_vids = video_paths[:3]
+    int1_tot_ms, int1_dec_ms = [], []
+    ablation_total_objs = 0
+    ablation_lane_changed = 0
+    ablation_drivable_filtered = 0
+    for vp in ablation_vids:
+        cap_a = cv2.VideoCapture(vp)
+        if not cap_a.isOpened():
+            continue
+        pipeline.reset()
+        for fi in range(50):
+            td0 = time.perf_counter()
+            ok_a, raw_a = cap_a.read()
+            if not ok_a:
+                break
+            fr_a = cv2.resize(raw_a, (960, 540), interpolation=cv2.INTER_LINEAR)
+            td1 = time.perf_counter()
+            ta0 = time.perf_counter()
+            dets_a = pipeline._detect_and_track(fr_a, fi, det_interval=1)
+            masks_a = pipeline._segment_scene(fr_a, frame_idx=fi, seg_interval=1)
+            log_with = pipeline.engine.process_frame(
+                detections=dets_a, masks=masks_a, weather_label="Tự động (AI Optical)",
+                frame_idx=fi, frame_shape=(540, 960), raw_frame=fr_a, is_fresh_detection=True,
+            )
+            _ = pipeline.draw_hud_visuals(frame=fr_a, detections=dets_a, masks=masks_a, context_log=log_with)
+            ta1 = time.perf_counter()
+            int1_tot_ms.append((ta1 - ta0) * 1000.0)
+            int1_dec_ms.append((td1 - td0) * 1000.0)
+
+            # Ablation: compare lane & drivable assignment with vs without SegFormer masks
+            for o_w in log_with.get("objects", []):
+                if o_w.get("class") in ("Vehicle", "Pedestrian"):
+                    ablation_total_objs += 1
+                    bx1, by1, bx2, by2 = o_w["bbox"]
+                    bc = ((bx1 + bx2) / 2.0, float(by2))
+                    lane_no_seg = pipeline.engine.determine_lane_position(
+                        bc, None, drivable_mask=None, bbox=o_w["bbox"], frame_shape=(540, 960)
+                    ).value
+                    if lane_no_seg != o_w["lane_position"]:
+                        ablation_lane_changed += 1
+                    if not o_w["in_drivable"]:
+                        ablation_drivable_filtered += 1
+        cap_a.release()
+
+    int1_avg_ms = float(np.mean(int1_tot_ms)) if int1_tot_ms else 0.0
+    int1_p95_ms = float(np.percentile(int1_tot_ms, 95)) if int1_tot_ms else 0.0
+    int1_fps = 1000.0 / max(int1_avg_ms, 0.1) if int1_avg_ms > 0 else 0.0
+    ablation_lane_pct = (ablation_lane_changed / max(1, ablation_total_objs)) * 100.0
+    ablation_driv_pct = (ablation_drivable_filtered / max(1, ablation_total_objs)) * 100.0
 
     # 1. Save summary CSV
     sum_csv = os.path.join(out_dir, "context_benchmark_summary.csv")
@@ -253,14 +328,22 @@ def benchmark_videos(video_paths, out_dir, max_frames_per_video=150):
         f"Scheduling Mode       : Interleaved (det_interval=2, seg_interval=6)\n"
         f"Weather Conditions    : {weather_summary_str}\n"
         "------------------------------------------------------------------------\n"
-        "1. END-TO-END LATENCY BREAKDOWN (Average ms/frame):\n"
-        f"  - YOLOv12-L + ByteTrack : {avg_row['yolo_ms']:.2f} ms\n"
-        f"  - SegFormer-B2 (MiT-B2) : {avg_row['segformer_ms']:.2f} ms\n"
-        f"  - Context Engine        : {avg_row['context_engine_ms']:.3f} ms ({ctx_share:.2f}% of total latency)\n"
+        "1. END-TO-END LATENCY BREAKDOWN (Interleaved Amortized vs True Per-Inference):\n"
+        f"  - Video Decode + Resize : {avg_row['decode_ms']:.2f} ms\n"
+        f"  - YOLOv12-L + ByteTrack : {avg_row['yolo_ms']:.2f} ms amortized ({avg_row['yolo_per_inf_ms']:.2f} ms / single inference)\n"
+        f"  - SegFormer-B2 (MiT-B2) : {avg_row['segformer_ms']:.2f} ms amortized ({avg_row['seg_per_inf_ms']:.2f} ms / single inference)\n"
+        f"  - Context Engine        : {avg_row['context_engine_ms']:.3f} ms ({ctx_share:.2f}% of compute latency)\n"
         f"  - HUD Visualizer        : {avg_row['visualizer_ms']:.2f} ms\n"
-        f"  - Total End-to-End      : {avg_row['total_ms']:.2f} ms ({avg_row['end_to_end_fps']:.1f} FPS)\n"
+        f"  - Compute End-to-End    : {avg_row['total_ms']:.2f} ms avg | p50={avg_row['p50_ms']:.2f} ms | p95={avg_row['p95_ms']:.2f} ms ({avg_row['end_to_end_fps']:.1f} FPS)\n"
+        f"  - Full incl. Decode     : {avg_row['total_with_decode_ms']:.2f} ms ({1000.0 / max(avg_row['total_with_decode_ms'], 0.1):.1f} FPS)\n"
+        f"  - Non-Cached (int=1)    : {int1_avg_ms:.2f} ms avg | p95={int1_p95_ms:.2f} ms ({int1_fps:.1f} FPS, 150 frames)\n"
         "------------------------------------------------------------------------\n"
-        "2. REAL-WORLD CONTEXT DISTRIBUTION (Average across videos):\n"
+        "2. SEGFORMER ABLATION (With vs Without Segmentation Masks, 150 frames):\n"
+        f"  - Objects Evaluated     : {ablation_total_objs}\n"
+        f"  - Lane Assignment Delta : {ablation_lane_changed} ({ablation_lane_pct:.1f}% objects refined by SegFormer lane/road masks)\n"
+        f"  - Off-Road Filtered     : {ablation_drivable_filtered} ({ablation_driv_pct:.1f}% off-road objects excluded from FCW/PCW)\n"
+        "------------------------------------------------------------------------\n"
+        "3. REAL-WORLD CONTEXT DISTRIBUTION (Average across videos):\n"
         f"  - Avg Vehicles / Frame  : {avg_row['avg_vehicles']:.2f}\n"
         f"  - Avg Pedestrians/Frame : {avg_row['avg_pedestrians']:.2f}\n"
         f"  - Ego vs Side Lane      : {avg_row['ego_lane_pct']:.1f}% Ego / {avg_row['side_lane_pct']:.1f}% Side\n"

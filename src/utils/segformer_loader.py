@@ -119,7 +119,11 @@ class SegFormerWrapper:
                 return True
 
             # Trường hợp 2: weights_path là file checkpoint (.pth, .pt)
-            checkpoint = torch.load(weights_path, map_location=self.device)
+            # PyTorch >= 2.6 mặc định weights_only=True; đặt weights_only=False để nạp checkpoint state_dict đầy đủ
+            try:
+                checkpoint = torch.load(weights_path, map_location=self.device, weights_only=False)
+            except TypeError:
+                checkpoint = torch.load(weights_path, map_location=self.device)
 
             # 2a. Checkpoint lưu trực tiếp cả đối tượng nn.Module
             if isinstance(checkpoint, torch.nn.Module):

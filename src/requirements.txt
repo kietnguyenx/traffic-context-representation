@@ -1,21 +1,24 @@
+# Verified Benchmark Environment:
+# Python 3.10 | torch==2.6.0+cu124 | torchvision==0.21.0+cu124 | ultralytics==8.4.192 | transformers==5.21.0
+
 # Web Dashboard & Interface
-fastapi>=0.115.0
-uvicorn[standard]>=0.30.0
-python-multipart>=0.0.9
+fastapi>=0.115.0,<1.0.0
+uvicorn[standard]>=0.30.0,<1.0.0
+python-multipart>=0.0.9,<1.0.0
 
 # Computer Vision & Image Processing
-opencv-python-headless>=4.8.0
-numpy>=1.24.0
-Pillow>=9.5.0
-matplotlib>=3.7.0
+opencv-python-headless>=4.10.0
+numpy>=1.26.0
+Pillow>=10.0.0
+matplotlib>=3.8.0
 
 # Deep Learning & Models (YOLOv12 + ByteTrack)
-torch>=2.0.0
-torchvision>=0.15.0
-ultralytics>=8.0.0
+torch>=2.5.0
+torchvision>=0.20.0
+ultralytics>=8.3.0
 
 # Hugging Face Transformers for SegFormer (Semantic Segmentation)
-transformers>=4.30.0
+transformers>=4.45.0
 
 # Utilities
 tqdm>=4.65.0

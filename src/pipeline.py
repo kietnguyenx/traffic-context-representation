@@ -12,9 +12,12 @@ Tác giả: Thành viên 3 (Phụ trách Context Engine, Pipeline & Web Demo)
 import sys
 import os
 import time
+import logging
 from pathlib import Path
 import cv2
 import numpy as np
+
+logger = logging.getLogger(__name__)
 
 if hasattr(sys.stdout, 'reconfigure'):
     try:
@@ -57,6 +60,8 @@ class DrivingPerceptionPipeline:
         self.use_mock_segmentation = False
         self.last_masks = None
         self.last_detections = None
+        self.last_det_was_fresh = False
+        self.last_seg_was_fresh = False
         self._smooth_boxes = {}
         self.ema_fps = float(fps)
         self.visualizer = ADASVisualizer()
@@ -115,15 +120,19 @@ class DrivingPerceptionPipeline:
                 try:
                     self.yolo_model.fuse()
                 except Exception:
-                    pass
+                    logger.debug("ByteTrack unconfirmed strack activation skipped", exc_info=True)
                 self.yolo_weights_path = weights_path
                 self.use_mock_detection = False
                 return True
             except Exception as e:
-                print(f"[Pipeline] Lỗi nạp YOLO từ {weights_path}: {e}. Chuyển sang Fallback.")
-        
-        # Không tự động tải lại yolo12n.pt mẫu về thư mục gốc nữa; chờ file weights/yolo_best.pt chính thức
-        print("[Pipeline] Chưa tìm thấy weights/yolo_best.pt -> Hoạt động ở chế độ Detection Synthetic Mock.")
+                logger.exception("Failed to load YOLO weights from %s", weights_path)
+                print(f"[Pipeline] Lỗi nạp YOLO từ {weights_path}: {e}.")
+
+        logger.warning(
+            "YOLO weights not found (%s). Detection branch is inactive (returns empty detections).",
+            weights_path,
+        )
+        print("[Pipeline] Chưa tìm thấy weights/yolo_best.pt -> Nhánh Detection chưa hoạt động (trả về rỗng).")
         self.yolo_model = None
         self.yolo_weights_path = None
         self.use_mock_detection = True
@@ -182,8 +191,10 @@ class DrivingPerceptionPipeline:
         """Chạy YOLO + ByteTrack với Interleaved Caching (lịch trình đan xen không trùng nhịp SegFormer)"""
         # Tái sử dụng kết quả nhận diện ở frame lẻ nếu bật det_interval > 1
         if self.last_detections is not None and det_interval > 1 and (frame_idx % det_interval != 0):
+            self.last_det_was_fresh = False
             return self.last_detections
 
+        self.last_det_was_fresh = True
         detections = []
 
         if self.yolo_model and not self.use_mock_detection:
@@ -208,8 +219,17 @@ class DrivingPerceptionPipeline:
                     device=self.device_target,
                 )
                 if self.has_cuda:
+                    # Ultralytics >= 8.4 dùng quantize=16 thay cho half=True; tự động fallback sang half=True nếu bản cũ hơn
                     track_kwargs["quantize"] = 16
-                results = self.yolo_model.track(f_det, **track_kwargs)[0]
+                try:
+                    results = self.yolo_model.track(f_det, **track_kwargs)[0]
+                except (TypeError, SyntaxError, ValueError):
+                    if "quantize" in track_kwargs:
+                        track_kwargs.pop("quantize", None)
+                        track_kwargs["half"] = True
+                        results = self.yolo_model.track(f_det, **track_kwargs)[0]
+                    else:
+                        raise
 
                 raw_candidates = []
                 seen_tids = set()
@@ -246,7 +266,7 @@ class DrivingPerceptionPipeline:
                                     seen_tids.add(st_tid)
                                     raw_candidates.append((st.xyxy, st_tid, int(st.cls), st_score, False))
                 except Exception:
-                    pass
+                    logger.debug("ByteTrack unconfirmed strack activation skipped", exc_info=True)
 
                 if raw_candidates:
                     for box, track_id, cls_id, conf_val, is_confirmed_track in raw_candidates:
@@ -346,6 +366,7 @@ class DrivingPerceptionPipeline:
                         active_ids = {d["id"] for d in detections}
                         self._smooth_boxes = {k: v for k, v in self._smooth_boxes.items() if k in active_ids}
             except Exception:
+                logger.exception("YOLO detection & tracking failed on frame %d", frame_idx)
                 detections = []
 
         self.last_detections = [dict(d) for d in detections]
@@ -357,8 +378,12 @@ class DrivingPerceptionPipeline:
         if self.segformer_wrapper and self.segformer_wrapper.is_loaded:
             # Đan xen: Chạy SegFormer ở frame 0 hoặc các frame lẻ (1, 5, 9...) để triệt tiêu độ trễ đỉnh (frame spike)
             if self.last_masks is None or (seg_interval <= 1) or (frame_idx % seg_interval == 1):
+                self.last_seg_was_fresh = True
                 self.last_masks = self.segformer_wrapper.predict(frame)
+            else:
+                self.last_seg_was_fresh = False
             return self.last_masks
+        self.last_seg_was_fresh = False
         empty = np.zeros((h, w), dtype=np.uint8)
         return {"drivable": empty, "lane": empty, "lane_core": empty, "raw_pred": None}
 
@@ -414,7 +439,8 @@ class DrivingPerceptionPipeline:
             weather_label=weather,
             frame_idx=frame_idx,
             frame_shape=(h, w),
-            raw_frame=frame
+            raw_frame=frame,
+            is_fresh_detection=self.last_det_was_fresh,
         )
 
         # 4. Trực quan hóa hình ảnh giao diện ADAS

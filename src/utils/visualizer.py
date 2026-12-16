@@ -156,10 +156,12 @@ class ADASVisualizer:
                 if cls_name == "Traffic Light":
                     continue
                 x1, y1, x2, y2 = obj['bbox']
-                risk_lvl = obj.get("risk_level", "Thap")
-                is_emergency_obj = (risk_lvl == "Khan cap") or (cls_name == "Pedestrian" and obj.get("in_drivable"))
+                risk_lvl = str(obj.get("risk_level", "LOW")).upper()
+                is_emergency_obj = (risk_lvl in ("CRITICAL", "KHAN CAP")) or (
+                    cls_name == "Pedestrian" and obj.get("in_drivable") and not obj.get("is_rider", False)
+                )
                 is_cut_in_obj = obj.get("is_cut_in", False)
-                is_caution_obj = is_cut_in_obj or obj.get("is_amber", False) or (risk_lvl in ["Cao", "Trung binh"])
+                is_caution_obj = is_cut_in_obj or obj.get("is_amber", False) or (risk_lvl in ("HIGH", "MEDIUM", "CAO", "TRUNG BINH"))
                 is_lead = obj.get("is_lead", False) or (obj.get("id") is not None and obj.get("id") == primary_lead_id)
                 raw_dist = str(obj.get("distance", "Vua")).lower()
                 is_near_or_mid = raw_dist in ["gan", "near", "vua", "mid", "medium"]
@@ -189,10 +191,10 @@ class ADASVisualizer:
             sorted_objs = sorted(render_objs, key=lambda o: o['bbox'][3], reverse=True)
             for obj in sorted_objs:
                 x1, y1, x2, y2 = obj['bbox']
-                risk_lvl = obj.get("risk_level", "Thap")
-                is_emergency_obj = (risk_lvl == "Khan cap")
+                risk_lvl = str(obj.get("risk_level", "LOW")).upper()
+                is_emergency_obj = (risk_lvl in ("CRITICAL", "KHAN CAP"))
                 is_cut_in_obj = obj.get("is_cut_in", False)
-                is_caution_obj = is_cut_in_obj or obj.get("is_amber", False) or (risk_lvl in ["Cao", "Trung binh"])
+                is_caution_obj = is_cut_in_obj or obj.get("is_amber", False) or (risk_lvl in ("HIGH", "MEDIUM", "CAO", "TRUNG BINH"))
                 tl_col = obj.get("traffic_light_color", "Unknown")
                 is_lead = obj.get("is_lead", False) or (obj.get("id") is not None and obj.get("id") == primary_lead_id)
                 cls_name = obj.get("class", "Vehicle")
@@ -208,7 +210,7 @@ class ADASVisualizer:
                         color = self.COLOR_GREEN_SIGNAL
                     else:
                         color = self.COLOR_CYAN_NOMINAL
-                elif is_emergency_obj or (cls_name == "Pedestrian" and obj.get("in_drivable")):
+                elif is_emergency_obj or (cls_name == "Pedestrian" and obj.get("in_drivable") and not obj.get("is_rider", False)):
                     color = self.COLOR_RED_DANGER
                 elif is_caution_obj:
                     color = self.COLOR_AMBER_CAUTION

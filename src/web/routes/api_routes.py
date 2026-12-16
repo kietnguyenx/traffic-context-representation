@@ -17,6 +17,8 @@ from pydantic import BaseModel
 from ..state import app_state, VideoMetadata
 
 router = APIRouter(prefix="/api", tags=["ADAS API"])
+MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", "500"))
+MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
 
 
 class TogglesPayload(BaseModel):
@@ -48,11 +50,29 @@ async def upload_dashcam_video(file: UploadFile = File(...)) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail="Only MP4, AVI, MOV, and MKV video formats are supported.")
 
     tfile = tempfile.NamedTemporaryFile(delete=False, suffix=ext or ".mp4")
+    total_written = 0
+    chunk_size = 4 * 1024 * 1024
     try:
-        shutil.copyfileobj(file.file, tfile, length=16 * 1024 * 1024)
+        while True:
+            chunk = file.file.read(chunk_size)
+            if not chunk:
+                break
+            total_written += len(chunk)
+            if total_written > MAX_UPLOAD_BYTES:
+                tfile.close()
+                try:
+                    os.remove(tfile.name)
+                except OSError:
+                    pass
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"Uploaded video exceeds maximum allowed size ({MAX_UPLOAD_MB} MB).",
+                )
+            tfile.write(chunk)
         tfile.flush()
     finally:
-        tfile.close()
+        if not tfile.closed:
+            tfile.close()
         await file.close()
 
     file_size = os.path.getsize(tfile.name)
