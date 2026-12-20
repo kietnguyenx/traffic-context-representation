@@ -34,6 +34,8 @@ def _translate_lighting(raw: str) -> str:
     s = str(raw or "").lower()
     if "dem" in s or "đêm" in s or "night" in s:
         return "Nighttime"
+    if "choi sang" in s or "chói sáng" in s or "nguoc nang" in s or "ngược nắng" in s or "glare" in s or "backlit" in s:
+        return "Sun Glare / Backlit"
     if "chieu" in s or "chiều" in s or "dusk" in s or "twilight" in s:
         return "Dusk / Overcast"
     return "Daytime"
@@ -157,6 +159,24 @@ def format_context_log_en(raw_log: Dict[str, Any]) -> Dict[str, Any]:
     if any(k in weather_en.lower() for k in ["rain", "storm", "wet"]):
         en_warnings.append("🌧️ WEATHER ADVISORY: Reduced visibility / wet road conditions, maintain extra headway.")
 
+    raw_sg = raw_log.get("scene_graph", {"nodes": [], "edges": []})
+    en_nodes = []
+    for n in raw_sg.get("nodes", []):
+        if n.get("id") == "ego":
+            en_nodes.append({
+                "id": "ego",
+                "type": "EgoVehicle",
+                "weather": weather_en,
+                "lighting": lighting_en,
+                "ttc_threshold": n.get("ttc_threshold", 1.8),
+            })
+        else:
+            en_nodes.append(dict(n))
+    en_scene_graph = {
+        "nodes": en_nodes,
+        "edges": [dict(e) for e in raw_sg.get("edges", [])],
+    }
+
     return {
         "frame": raw_log.get("frame", 0),
         "weather": weather_en,
@@ -179,7 +199,7 @@ def format_context_log_en(raw_log: Dict[str, Any]) -> Dict[str, Any]:
             "active_warnings_count": len(en_warnings),
             "fps": raw_sum.get("fps", 30.0),
         },
-        "scene_graph": raw_log.get("scene_graph", {"nodes": [], "edges": []}),
+        "scene_graph": en_scene_graph,
         "warnings": en_warnings,
         "objects": en_objects,
     }

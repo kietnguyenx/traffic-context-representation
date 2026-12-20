@@ -93,7 +93,7 @@ def _open_h264_writer(out_path: str, fps: float, size: tuple):
             except Exception:
                 pass
             return writer
-    elif shutil.which("ffmpeg"):
+    if shutil.which("ffmpeg"):
         try:
             ff_writer = _FFmpegH264Writer(out_path, fps, size)
             if ff_writer.isOpened():
@@ -161,7 +161,7 @@ async def stream_video_analysis(
         await send_json({"type": "error", "message": "Unable to decode frames from the uploaded video."})
         return
 
-    # Chuẩn hóa kích thước HD 1280x720 (16:9) để giữ trọn chi tiết đầu vào cho YOLO 1088x608 & SegFormer 896x504
+    # Chuẩn hóa kích thước HD 1280x720 (16:9) để giữ trọn chi tiết đầu vào cho YOLO 1088x608 & SegFormer 1024x576
     if orig_w > 1280 or orig_h > 720:
         scale = min(1280.0 / orig_w, 720.0 / orig_h)
         target_w = int(round(orig_w * scale / 2.0) * 2)

@@ -136,6 +136,7 @@ class ADASVisualizer:
             ego_candidates = [
                 o for o in render_objs
                 if o.get("class", "Vehicle") == "Vehicle"
+                and o.get("in_drivable", True)
                 and any(k in str(o.get("lane_position", "")).lower() for k in ["cung lan", "giua", "ego"])
             ]
             if ego_candidates:
@@ -245,6 +246,8 @@ class ADASVisualizer:
                         short_lane = "Left Lane"
                     elif "phai" in raw_lane or "right" in raw_lane:
                         short_lane = "Right Lane"
+                    elif "ngoai" in raw_lane or "off" in raw_lane:
+                        short_lane = "Off-Road"
                     else:
                         short_lane = "Ego Lane"
 

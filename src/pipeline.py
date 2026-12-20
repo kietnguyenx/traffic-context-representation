@@ -78,9 +78,12 @@ class DrivingPerceptionPipeline:
             self.has_cuda = False
         self.device_target = 0 if self.has_cuda else "cpu"
 
-        # Tự động quét tìm file trọng số mặc định nếu không truyền
+        # Tự động quét tìm file trọng số mặc định (ưu tiên YOLO26-L 77.88% nếu có, tự động fallback về YOLOv12-L)
         resolved_yolo = yolo_weights or self._auto_find_weights(
-            ["weights/yolo_best.pt", "src/weights/yolo_best.pt", "../weights/yolo_best.pt", "yolo_best.pt"]
+            [
+                "weights/yolo26l_best.pt", "src/weights/yolo26l_best.pt", "../weights/yolo26l_best.pt", "yolo26l_best.pt",
+                "weights/yolo_best.pt", "src/weights/yolo_best.pt", "../weights/yolo_best.pt", "yolo_best.pt",
+            ]
         )
         resolved_seg = segformer_weights or self._auto_find_weights(
             [

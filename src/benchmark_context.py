@@ -30,8 +30,8 @@ def benchmark_videos(video_paths, out_dir, max_frames_per_video=150):
     os.makedirs(out_dir, exist_ok=True)
     pipeline = DrivingPerceptionPipeline()
 
-    # GPU Warmup (5 dummy frames)
-    dummy = np.zeros((540, 960, 3), dtype=np.uint8)
+    # GPU Warmup (5 dummy frames at live 1280x720 HD resolution)
+    dummy = np.zeros((720, 1280, 3), dtype=np.uint8)
     for i in range(5):
         pipeline.run_inference(dummy, frame_idx=i, det_interval=2, seg_interval=6)
 
@@ -81,7 +81,7 @@ def benchmark_videos(video_paths, out_dir, max_frames_per_video=150):
             ok, raw = cap.read()
             if not ok:
                 break
-            frame = cv2.resize(raw, (960, 540), interpolation=cv2.INTER_LINEAR)
+            frame = cv2.resize(raw, (1280, 720), interpolation=cv2.INTER_LINEAR)
             td1 = time.perf_counter()
             h, w = frame.shape[:2]
 

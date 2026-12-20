@@ -52,7 +52,7 @@ export function showStandbyViewport(isWarning = false) {
     `;
     standbyTitle.textContent = "NO VIDEO TO ANALYZE";
     standbyDesc.innerHTML =
-      "Please <b>drag &amp; drop or select a video file (.mp4, .avi, .mov)</b> in the left control panel before starting!";
+      "Please <b>drag &amp; drop or select a video file (.mp4, .avi, .mov, .mkv)</b> in the left control panel before starting!";
   } else {
     standbyEl.classList.remove("is-warning");
     standbyIcon.innerHTML = `
@@ -64,7 +64,7 @@ export function showStandbyViewport(isWarning = false) {
     `;
     standbyTitle.textContent = "NO VIDEO LOADED";
     standbyDesc.innerHTML =
-      "Drag and drop a dashcam video file (<b>.mp4</b>, <b>.avi</b>, <b>.mov</b>) into the left control panel to start analysis.";
+      "Drag and drop a dashcam video file (<b>.mp4</b>, <b>.avi</b>, <b>.mov</b>, <b>.mkv</b>) into the left control panel to start analysis.";
   }
 }
 

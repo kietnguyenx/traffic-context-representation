@@ -12,10 +12,10 @@ numpy>=1.26.0
 Pillow>=10.0.0
 matplotlib>=3.8.0
 
-# Deep Learning & Models (YOLOv12 + ByteTrack)
+# Deep Learning & Models (YOLOv12 / YOLO26 + ByteTrack)
 torch>=2.5.0
 torchvision>=0.20.0
-ultralytics>=8.3.0
+ultralytics>=8.4.0
 
 # Hugging Face Transformers for SegFormer (Semantic Segmentation)
 transformers>=4.45.0
