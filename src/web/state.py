@@ -67,8 +67,20 @@ class AppStateManager:
         self.video_meta: Optional[VideoMetadata] = None
         self.conclusion_payload: Optional[Dict[str, Any]] = None
         self.is_analyzing: bool = False
+        self._active_run_id: int = 0
         self.cancel_event = threading.Event()
         self.analysis_lock = threading.Lock()
+
+    def begin_analysis(self) -> int:
+        with self._lock:
+            self._active_run_id += 1
+            self.is_analyzing = True
+            return self._active_run_id
+
+    def end_analysis(self, run_id: int) -> None:
+        with self._lock:
+            if self._active_run_id == run_id:
+                self.is_analyzing = False
 
     def set_pipeline(self, pipeline) -> None:
         with self._lock:
@@ -98,35 +110,52 @@ class AppStateManager:
                 pass
 
     def set_uploaded_video(self, temp_path: str, meta: VideoMetadata) -> None:
-        with self._lock:
-            self.cancel_event.set()
-            self._safe_remove(self.uploaded_path)
-            self._safe_remove(self.analyzed_path)
-            self.uploaded_path = temp_path
-            self.analyzed_path = None
-            self.video_meta = meta
-            self.conclusion_payload = None
-            if self.pipeline is not None:
-                self.pipeline.reset()
+        # Báo hủy luồng cũ và chờ analysis_lock (theo đúng thứ tự analysis_lock -> _lock để chống deadlock)
+        self.cancel_event.set()
+        acquired = self.analysis_lock.acquire(timeout=5.0)
+        try:
+            with self._lock:
+                old_up = self.uploaded_path
+                old_an = self.analyzed_path
+                self.uploaded_path = temp_path
+                self.analyzed_path = None
+                self.video_meta = meta
+                self.conclusion_payload = None
+                if self.pipeline is not None:
+                    self.pipeline.reset()
+            if old_up and old_up != temp_path:
+                self._safe_remove(old_up)
+            self._safe_remove(old_an)
+        finally:
+            if acquired:
+                self.analysis_lock.release()
 
     def set_analyzed_video(self, out_path: str, conclusion_payload: Dict[str, Any]) -> None:
         with self._lock:
-            if self.analyzed_path and self.analyzed_path != out_path:
-                self._safe_remove(self.analyzed_path)
+            old_an = self.analyzed_path if (self.analyzed_path and self.analyzed_path != out_path) else None
             self.analyzed_path = out_path
             self.conclusion_payload = conclusion_payload
+        if old_an:
+            self._safe_remove(old_an)
 
     def clear_video(self) -> None:
-        with self._lock:
-            self.cancel_event.set()
-            self._safe_remove(self.uploaded_path)
-            self._safe_remove(self.analyzed_path)
-            self.uploaded_path = None
-            self.analyzed_path = None
-            self.video_meta = None
-            self.conclusion_payload = None
-            if self.pipeline is not None:
-                self.pipeline.reset()
+        self.cancel_event.set()
+        acquired = self.analysis_lock.acquire(timeout=5.0)
+        try:
+            with self._lock:
+                old_up = self.uploaded_path
+                old_an = self.analyzed_path
+                self.uploaded_path = None
+                self.analyzed_path = None
+                self.video_meta = None
+                self.conclusion_payload = None
+                if self.pipeline is not None:
+                    self.pipeline.reset()
+            self._safe_remove(old_up)
+            self._safe_remove(old_an)
+        finally:
+            if acquired:
+                self.analysis_lock.release()
 
     def get_status_snapshot(self) -> Dict[str, Any]:
         with self._lock:

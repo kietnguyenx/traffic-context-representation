@@ -738,6 +738,7 @@ class TrafficContextEngine:
         traffic_light_found = False
         traffic_light_dist = None
         traffic_light_color_main = "None"
+        best_tl_priority = None
         cut_in_any = False
         emergency_reasons = []
 
@@ -844,24 +845,24 @@ class TrafficContextEngine:
             # 2. Logic cho NGƯỜI ĐI BỘ (Pedestrian - PCW, có bộ lọc Rider xe máy)
             # -------------------------------------------------------------
             elif obj_class == "Pedestrian":
-                pedestrians_count += 1
                 is_rider = self._is_rider_on_vehicle(bbox, vehicle_bboxes)
-                if is_in_road and not is_rider:
-                    pedestrians_on_road += 1
-                    if distance == DistanceTier.NEAR or y2 > h * 0.65:
-                        risk_level = ObjectRisk.CRITICAL
-                        emergency_reasons.append(f"Người đi bộ #{obj_id} trên lòng đường ở cự ly GẦN")
-                        context_data["warnings"].append(
-                            f"NGUY HIỂM MỨC CAO (PCW): Người đi bộ trên lòng đường! (ID #{obj_id}, K/c: {distance.value})"
-                        )
-                    else:
-                        risk_level = ObjectRisk.HIGH
-                        context_data["warnings"].append(
-                            f"NGUY HIỂM (PCW): Người đi bộ trên lòng đường! (ID #{obj_id}, K/c: {distance.value})"
-                        )
-                elif distance == DistanceTier.NEAR:
-                    risk_level = ObjectRisk.MEDIUM
-                    if not is_rider:
+                if not is_rider:
+                    pedestrians_count += 1
+                    if is_in_road:
+                        pedestrians_on_road += 1
+                        if distance == DistanceTier.NEAR or y2 > h * 0.65:
+                            risk_level = ObjectRisk.CRITICAL
+                            emergency_reasons.append(f"Người đi bộ #{obj_id} trên lòng đường ở cự ly GẦN")
+                            context_data["warnings"].append(
+                                f"NGUY HIỂM MỨC CAO (PCW): Người đi bộ trên lòng đường! (ID #{obj_id}, K/c: {distance.value})"
+                            )
+                        else:
+                            risk_level = ObjectRisk.HIGH
+                            context_data["warnings"].append(
+                                f"NGUY HIỂM (PCW): Người đi bộ trên lòng đường! (ID #{obj_id}, K/c: {distance.value})"
+                            )
+                    elif distance == DistanceTier.NEAR:
+                        risk_level = ObjectRisk.MEDIUM
                         context_data["warnings"].append(
                             f"CHÚ Ý: Người đi bộ sát mép vỉa hè (ID #{obj_id})"
                         )
@@ -872,31 +873,34 @@ class TrafficContextEngine:
             elif obj_class == "Traffic Light":
                 traffic_light_found = True
                 tl_color = self.detect_traffic_light_color(raw_frame, bbox)
-                traffic_light_color_main = tl_color
-                if (
-                    traffic_light_dist is None
-                    or distance == DistanceTier.NEAR
-                    or (distance == DistanceTier.MID and traffic_light_dist == DistanceTier.FAR)
-                ):
+                dist_rank = 3 if distance == DistanceTier.NEAR else (2 if distance == DistanceTier.MID else 1)
+                color_rank = {"Red": 3, "Yellow": 2, "Green": 1}.get(tl_color, 0)
+                tl_cx = (x1 + x2) * 0.5
+                tl_priority = (1 if color_rank > 0 else 0, dist_rank, color_rank, -abs(tl_cx - w * 0.5))
+                if best_tl_priority is None or tl_priority > best_tl_priority:
+                    best_tl_priority = tl_priority
+                    traffic_light_color_main = tl_color
                     traffic_light_dist = distance
 
                 if tl_color == "Red":
-                    context_data["warnings"].append(
-                        f"🛑 TÍN HIỆU ĐÈN ĐỎ: Phát hiện đèn ĐỎ phía trước ({distance.value}) - Chuẩn bị dừng xe an toàn!"
-                    )
+                    if not any("ĐÈN ĐỎ" in w_msg for w_msg in context_data["warnings"]):
+                        context_data["warnings"].append(
+                            f"🛑 TÍN HIỆU ĐÈN ĐỎ: Phát hiện đèn ĐỎ phía trước ({distance.value}) - Chuẩn bị dừng xe an toàn!"
+                        )
                     if distance in (DistanceTier.NEAR, DistanceTier.MID) and risk_level != ObjectRisk.CRITICAL:
                         risk_level = ObjectRisk.HIGH
                 elif tl_color == "Yellow":
-                    context_data["warnings"].append(
-                        f"🟡 TÍN HIỆU ĐÈN VÀNG: Đèn tín hiệu chuyển VÀNG ({distance.value}) - Giảm tốc độ giao lộ!"
-                    )
+                    if not any("ĐÈN VÀNG" in w_msg for w_msg in context_data["warnings"]):
+                        context_data["warnings"].append(
+                            f"🟡 TÍN HIỆU ĐÈN VÀNG: Đèn tín hiệu chuyển VÀNG ({distance.value}) - Giảm tốc độ giao lộ!"
+                        )
                     if risk_level != ObjectRisk.CRITICAL:
                         risk_level = ObjectRisk.MEDIUM
                 elif tl_color == "Green":
-                    if not any("ĐÈN XANH" in w for w in context_data["warnings"]):
+                    if not any("ĐÈN XANH" in w_msg for w_msg in context_data["warnings"]):
                         context_data["warnings"].append("🟢 TÍN HIỆU ĐÈN XANH: Tuyến đường thông suốt.")
                 else:
-                    if distance in (DistanceTier.NEAR, DistanceTier.MID) and not any("giao thông" in w for w in context_data["warnings"]):
+                    if distance in (DistanceTier.NEAR, DistanceTier.MID) and not any("giao thông" in w_msg for w_msg in context_data["warnings"]):
                         context_data["warnings"].append(f"TÍN HIỆU: Phát hiện đèn giao thông phía trước (Khoảng cách: {distance.value})")
 
             # Xây dựng nút V_t và cạnh quan hệ E_t cho đồ thị ngữ cảnh G_t = (V_t, E_t)

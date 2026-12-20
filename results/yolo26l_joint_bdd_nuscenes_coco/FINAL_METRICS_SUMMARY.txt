@@ -1,0 +1,24 @@
+========================================================================
+YOLO26-L STAGE-3 (3-DATA) WEB-SPEED EVAL (imgsz=800):
+  - Precision : 79.26% | Recall: 69.45%
+  - mAP@50    : 75.48% | mAP@50-95: 39.90%
+------------------------------------------------------------------------
+YOLO26-L STAGE-3 (3-DATA) HIGH-RES EVAL (imgsz=960):
+  - Precision : 79.27% | Recall: 71.20%
+  - mAP@50    : 77.03% | mAP@50-95: 40.97%
+------------------------------------------------------------------------
+YOLO26-L STAGE-3 (3-DATA) NATIVE EVAL (imgsz=1088):
+  - Precision : 79.48% | Recall: 71.83%
+  - mAP@50    : 77.74% | mAP@50-95: 41.57%
+------------------------------------------------------------------------
+YOLO26-L STAGE-3 (3-DATA) FULL-HD NATIVE RECT EVAL (imgsz=1280, rect=True - 1:1 HD!):
+  - Precision : 78.95% | Recall: 71.38%
+  - mAP@50    : 77.56% | mAP@50-95: 41.36%
+  - Best Single-Scale Per-Class AP@50: Vehicle: 85.41% | Pedestrian: 75.04% | TrafficLight: 72.77%
+------------------------------------------------------------------------
+YOLO26-L STAGE-3 (3-DATA) + MULTI-SCALE TTA (imgsz=1088, augment=True - Trần cực hạn):
+  - Precision : 77.49% | Recall: 70.40%
+  - mAP@50    : 76.84% | mAP@50-95: 41.45%
+  - TTA Per-Class AP@50: Vehicle: 84.94% | Pedestrian: 74.26% | TrafficLight: 71.32%
+  - File size : 50.62 MB (/kaggle/working/FINAL_EXPORT/yolo26l_best.pt)
+========================================================================

@@ -11,6 +11,7 @@ Tác giả: Thành viên 3 (Phụ trách Context Engine, Pipeline & Web Demo)
 
 import sys
 import os
+import gc
 import time
 import logging
 from pathlib import Path
@@ -120,7 +121,7 @@ class DrivingPerceptionPipeline:
                 try:
                     self.yolo_model.fuse()
                 except Exception:
-                    logger.debug("ByteTrack unconfirmed strack activation skipped", exc_info=True)
+                    logger.debug("YOLO layer fusion skipped", exc_info=True)
                 self.yolo_weights_path = weights_path
                 self.use_mock_detection = False
                 return True
@@ -152,21 +153,205 @@ class DrivingPerceptionPipeline:
             print("[Pipeline] Hoạt động ở chế độ Segmentation Synthetic Mock.")
             return False
 
+    def _resolve_weights_dir(self):
+        project_root = Path(__file__).resolve().parent.parent
+        wdir = project_root / "weights"
+        if wdir.is_dir():
+            return wdir
+        return Path("weights")
+
+    def get_available_models(self):
+        """Quét danh mục đầy đủ 5 mô hình chuẩn (YOLOv12-L, YOLO26-L, SegFormer B1/B2/B3) + trọng số mở rộng trong weights/."""
+        wdir = self._resolve_weights_dir()
+        existing_files = {}
+        if wdir.is_dir():
+            for p in sorted(wdir.iterdir()):
+                if p.is_file() and p.suffix.lower() in (".pt", ".pth"):
+                    existing_files[p.name.lower()] = str(p.resolve())
+
+        cur_yolo_abs = str(Path(self.yolo_weights_path).resolve()) if self.yolo_weights_path and os.path.exists(self.yolo_weights_path) else None
+        cur_seg_abs = str(Path(self.segformer_weights_path).resolve()) if self.segformer_weights_path and os.path.exists(self.segformer_weights_path) else None
+
+        yolo_specs = [
+            ("yolo12l", "YOLOv12-L", ["yolo_best.pt", "yolo12l_best.pt", "yolov12l_best.pt", "yolo12_best.pt"], "weights/yolo_best.pt"),
+            ("yolo26l", "YOLO26-L", ["yolo26l_best.pt", "yolo26_best.pt", "yolov26l_best.pt"], "weights/yolo26l_best.pt"),
+        ]
+        seg_specs = [
+            ("segformer_b1", "SegFormer MiT-B1", ["segformer_b1_best.pth", "segformer_b1.pth", "segformer_b1_best.pt"], "weights/segformer_b1_best.pth"),
+            ("segformer_b2", "SegFormer MiT-B2", ["segformer_best.pth", "segformer_b2_best.pth", "segformer_b2.pth"], "weights/segformer_best.pth"),
+            ("segformer_b3", "SegFormer MiT-B3", ["segformer_b3_best.pth", "segformer_b3.pth", "segformer_b3_best.pt"], "weights/segformer_b3_best.pth"),
+        ]
+
+        matched_files = set()
+        yolo_options = []
+        active_yolo_id = None
+        for mid, label, cands, expected in yolo_specs:
+            found_path = None
+            for fname in cands:
+                if fname.lower() in existing_files:
+                    found_path = existing_files[fname.lower()]
+                    matched_files.add(fname.lower())
+                    break
+            is_active = bool(found_path and cur_yolo_abs and os.path.normcase(found_path) == os.path.normcase(cur_yolo_abs))
+            if is_active:
+                active_yolo_id = mid
+            yolo_options.append({
+                "id": mid,
+                "label": label,
+                "available": found_path is not None,
+                "expected_file": expected,
+                "path": found_path,
+                "active": is_active,
+            })
+
+        seg_options = []
+        active_seg_id = None
+        for mid, label, cands, expected in seg_specs:
+            found_path = None
+            for fname in cands:
+                if fname.lower() in existing_files:
+                    found_path = existing_files[fname.lower()]
+                    matched_files.add(fname.lower())
+                    break
+            is_active = bool(found_path and cur_seg_abs and os.path.normcase(found_path) == os.path.normcase(cur_seg_abs))
+            if is_active:
+                active_seg_id = mid
+            seg_options.append({
+                "id": mid,
+                "label": label,
+                "available": found_path is not None,
+                "expected_file": expected,
+                "path": found_path,
+                "active": is_active,
+            })
+
+        # Bổ sung tự động nếu có thêm file .pt / .pth tùy chỉnh khác trong weights/
+        for low_name, full_path in existing_files.items():
+            if low_name in matched_files:
+                continue
+            stem = Path(full_path).stem
+            if low_name.endswith(".pt") and "segformer" not in low_name:
+                mid = f"custom_yolo_{stem}"
+                is_active = bool(cur_yolo_abs and os.path.normcase(full_path) == os.path.normcase(cur_yolo_abs))
+                if is_active:
+                    active_yolo_id = mid
+                yolo_options.append({
+                    "id": mid,
+                    "label": stem,
+                    "available": True,
+                    "expected_file": f"weights/{Path(full_path).name}",
+                    "path": full_path,
+                    "active": is_active,
+                })
+            elif low_name.endswith(".pth") or "segformer" in low_name:
+                mid = f"custom_seg_{stem}"
+                is_active = bool(cur_seg_abs and os.path.normcase(full_path) == os.path.normcase(cur_seg_abs))
+                if is_active:
+                    active_seg_id = mid
+                seg_options.append({
+                    "id": mid,
+                    "label": stem,
+                    "available": True,
+                    "expected_file": f"weights/{Path(full_path).name}",
+                    "path": full_path,
+                    "active": is_active,
+                })
+
+        return {
+            "yolo_active_id": active_yolo_id,
+            "yolo_options": yolo_options,
+            "segformer_active_id": active_seg_id,
+            "segformer_options": seg_options,
+        }
+
+    def _release_cuda_cache(self):
+        gc.collect()
+        try:
+            import torch
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
+
+    def switch_yolo_model(self, model_id: str):
+        """Đổi nóng mô hình YOLO trên GPU an toàn, tự động giải phóng VRAM cũ trước khi nạp mới."""
+        catalog = self.get_available_models()
+        target = next((o for o in catalog["yolo_options"] if o["id"] == model_id), None)
+        if target is None:
+            return False, f"Unknown YOLO model '{model_id}'."
+        if not target["available"] or not target["path"]:
+            return False, f"Weight file not found for {target['label']}. Place {target['expected_file']} in weights/."
+        if target["active"]:
+            return True, f"{target['label']} is already active."
+
+        old_path = self.yolo_weights_path
+        self.yolo_model = None
+        self._release_cuda_cache()
+        ok = self.load_yolo_weights(target["path"])
+        if not ok and old_path and os.path.exists(old_path):
+            self.load_yolo_weights(old_path)
+            return False, f"Failed to load {target['label']}; reverted to previous weights."
+        self.reset()
+        return ok, f"Switched Detector to {target['label']}."
+
+    def switch_segformer_model(self, model_id: str):
+        """Đổi nóng mô hình SegFormer (MiT-B1/B2/B3) trên GPU an toàn, tự động giải phóng VRAM cũ."""
+        catalog = self.get_available_models()
+        target = next((o for o in catalog["segformer_options"] if o["id"] == model_id), None)
+        if target is None:
+            return False, f"Unknown SegFormer model '{model_id}'."
+        if not target["available"] or not target["path"]:
+            return False, f"Weight file not found for {target['label']}. Place {target['expected_file']} in weights/."
+        if target["active"]:
+            return True, f"{target['label']} is already active."
+
+        old_path = self.segformer_weights_path
+        self.segformer_wrapper = None
+        self._release_cuda_cache()
+        ok = self.load_segformer_weights(target["path"])
+        if not ok and old_path and os.path.exists(old_path):
+            self.load_segformer_weights(old_path)
+            return False, f"Failed to load {target['label']}; reverted to previous weights."
+        self.reset()
+        return ok, f"Switched Segmenter to {target['label']}."
+
     def get_model_status(self):
-        """Trả về tình trạng kết nối hiện tại của cả 2 mô hình"""
+        """Trả về tình trạng kết nối và danh mục đầy đủ của cả 2 nhánh mô hình AI"""
         yolo_live = (self.yolo_model is not None) and (not self.use_mock_detection)
         seg_live = (self.segformer_wrapper is not None) and self.segformer_wrapper.is_loaded
         seg_backbone = getattr(self.segformer_wrapper, "backbone_name", "SegFormer") if seg_live else "SegFormer"
+        catalog = self.get_available_models()
+
+        yolo_name = "YOLOv12-L"
+        if catalog["yolo_active_id"]:
+            active_opt = next((o for o in catalog["yolo_options"] if o["id"] == catalog["yolo_active_id"]), None)
+            if active_opt:
+                yolo_name = active_opt["label"]
+        elif yolo_live and self.yolo_weights_path:
+            wp_low = os.path.basename(self.yolo_weights_path).lower()
+            if "26" in wp_low:
+                yolo_name = "YOLO26-L"
 
         return {
             "yolo": {
                 "loaded": yolo_live,
+                "name": yolo_name,
+                "active_id": catalog["yolo_active_id"],
+                "options": [
+                    {k: v for k, v in opt.items() if k != "path"}
+                    for opt in catalog["yolo_options"]
+                ],
                 "weights": self.yolo_weights_path if yolo_live else "Chưa có trọng số",
-                "mode": "Live (YOLOv12 + ByteTrack)" if yolo_live else "Synthetic Mock (Giả lập BBox)"
+                "mode": f"Live ({yolo_name} + ByteTrack)" if yolo_live else "Synthetic Mock (Giả lập BBox)"
             },
             "segformer": {
                 "loaded": seg_live,
                 "backbone": seg_backbone,
+                "active_id": catalog["segformer_active_id"],
+                "options": [
+                    {k: v for k, v in opt.items() if k != "path"}
+                    for opt in catalog["segformer_options"]
+                ],
                 "weights": self.segformer_weights_path if seg_live else "Chưa có trọng số",
                 "mode": f"Live ({seg_backbone})" if seg_live else "Synthetic Mock (Mặt nạ hình học)"
             }
@@ -201,8 +386,8 @@ class DrivingPerceptionPipeline:
             try:
                 h_orig, w_orig = frame.shape[:2]
                 
-                # Mở khóa độ phân giải 16:9 tối ưu (832x480, chia hết cho 32 + FP16 Tensor Cores) giữ tốc độ >30-42 FPS
-                det_w, det_h = 832, 480
+                # Độ phân giải cao 16:9 chuẩn Stage-4 (1088x608, chia hết cho 32 + FP16 Tensor Cores) để bắt vật thể xa/nhỏ chuẩn sát tối đa
+                det_w, det_h = 1088, 608
                 f_det = cv2.resize(frame, (det_w, det_h), interpolation=cv2.INTER_LINEAR)
                 scale_x = w_orig / float(det_w)
                 scale_y = h_orig / float(det_h)
@@ -372,7 +557,7 @@ class DrivingPerceptionPipeline:
         self.last_detections = [dict(d) for d in detections]
         return detections
 
-    def _segment_scene(self, frame, frame_idx=0, seg_interval=4):
+    def _segment_scene(self, frame, frame_idx=0, seg_interval=6):
         """Chạy SegFormer đan xen ở nhịp lẻ (frame_idx % seg_interval == 1) để không đụng độ YOLO ở nhịp chẵn"""
         h, w = frame.shape[:2]
         if self.segformer_wrapper and self.segformer_wrapper.is_loaded:
@@ -408,7 +593,7 @@ class DrivingPerceptionPipeline:
     def run_inference(self, frame, frame_idx=0, weather="Nang rao", 
                       show_masks=True, show_lanes=True, show_boxes=True, 
                       show_graph=True, show_hud=True,
-                      seg_interval=6, det_interval=3):
+                      seg_interval=6, det_interval=2):
         """
         Thực hiện toàn bộ luồng nhận thức trên 1 frame:
         Frame -> Detection & Tracking -> Segmentation -> Context Engine -> HUD Visualized Frame + JSON Log

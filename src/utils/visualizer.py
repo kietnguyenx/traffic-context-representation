@@ -269,8 +269,11 @@ class ADASVisualizer:
                         else:
                             label = f"[Vehicle #{obj['id']} | {short_lane} | Dist: {dist_en}]"
                     elif cls_name == "Pedestrian":
-                        ped_status = "ON ROAD!" if obj.get("in_drivable") else f"Sidewalk | {dist_en}"
-                        label = f"[Pedestrian #{obj['id']} | {ped_status}]"
+                        if obj.get("is_rider", False):
+                            label = f"[Rider #{obj['id']} | {short_lane}]"
+                        else:
+                            ped_status = "ON ROAD!" if obj.get("in_drivable") else f"Sidewalk | {dist_en}"
+                            label = f"[Pedestrian #{obj['id']} | {ped_status}]"
                     elif cls_name == "Traffic Light":
                         # Hiển thị nhãn ngắn gọn [RED] / [GREEN] / [YELLOW] trên TỪNG cụm đèn
                         # (xử lý chuẩn thực tế khi trên cùng giàn có cả đèn rẽ Xanh lẫn đèn đi thẳng Đỏ)

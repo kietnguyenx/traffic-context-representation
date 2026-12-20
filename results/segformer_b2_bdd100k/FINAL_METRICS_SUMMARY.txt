@@ -1,19 +1,19 @@
 ========================================================================
-📊 SEGFORMER-B2 STAGE-3 CALIBRATED (960x544, Bias=(0.1, -1.4)):
-  • Pixel Accuracy  : 96.84%
-  • mIoU (3-class)  : 76.30%
-  • Mean Dice       : 84.56%
-  • Background IoU  : 96.99%
-  • Drivable IoU    : 86.58% (Dice: 92.81%)
-  • Lane IoU        : 45.34% (Dice: 62.40%)
-  • Lane Prec / Rec : 52.67% / 76.53%
+SEGFORMER-B2 STAGE-4 ULTRA-MAX CALIBRATED (1024x576, STAGE=4, Bias=(0.3, -2.55)):
+  - Pixel Accuracy  : 97.05%
+  - mIoU (3-class)  : 76.90%
+  - Mean Dice       : 85.03%
+  - Background IoU  : 97.08%
+  - Drivable IoU    : 87.18% (Dice: 93.15%)
+  - Lane IoU        : 46.43% (Dice: 63.42%)
+  - Lane Prec / Rec : 59.60% / 67.76%
 ------------------------------------------------------------------------
-🏆 SEGFORMER-B2 STAGE-3 + MULTI-SCALE FLIP TTA (Trần cực hạn):
-  • Pixel Accuracy  : 96.89%
-  • mIoU (3-class)  : 76.58%
-  • Mean Dice       : 84.79%
-  • Drivable IoU    : 86.74% (Dice: 92.90%)
-  • Lane IoU        : 45.98% (Dice: 62.99%)
-  • Lane Prec / Rec : 53.59% / 76.39%
-  • File size       : 104.48 MB (/kaggle/working/FINAL_EXPORT/segformer_best.pth)
+SEGFORMER-B2 STAGE-4 ULTRA-MAX + HIGH-SCALE FLIP TTA (1024x576 + Flip + 1152x640):
+  - Pixel Accuracy  : 97.08%
+  - mIoU (3-class)  : 77.09%
+  - Mean Dice       : 85.19%
+  - Drivable IoU    : 87.29% (Dice: 93.21%)
+  - Lane IoU        : 46.87% (Dice: 63.82%)
+  - Lane Prec / Rec : 60.35% / 67.72%
+  - File size       : 104.48 MB (/kaggle/working/FINAL_EXPORT/segformer_best.pth)
 ========================================================================

@@ -41,3 +41,16 @@ export async function syncTogglesToServer(toggles) {
 export async function stopAnalysisOnServer() {
   await fetch("/api/analysis/stop", { method: "POST" }).catch(() => {});
 }
+
+export async function selectAiModelOnServer(task, modelId) {
+  const res = await fetch("/api/models/select", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ task, model_id: modelId }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.detail || "Unable to switch AI model.");
+  }
+  return data;
+}

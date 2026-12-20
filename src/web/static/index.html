@@ -27,13 +27,40 @@
     <header class="top-header" role="banner">
       <div class="header-title">Traffic Context Representation</div>
       <div class="header-status" id="header-status-pills">
-        <div class="status-dot-pill">
-          <span class="dot-amber" id="dot-yolo"></span>
-          <span id="label-yolo">YOLOv12-L</span>
+        <div class="model-dropdown" id="dropdown-yolo">
+          <button
+            type="button"
+            class="model-pill-trigger"
+            id="trigger-yolo"
+            aria-haspopup="listbox"
+            aria-expanded="false"
+            title="Object Detection Model"
+          >
+            <span class="dot-amber" id="dot-yolo"></span>
+            <span class="model-pill-label" id="label-yolo">YOLOv12-L</span>
+            <svg class="model-pill-chevron" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="6 9 12 15 18 9" />
+            </svg>
+          </button>
+          <div class="model-dropdown-menu" id="menu-yolo" role="listbox" aria-label="Object Detection models"></div>
         </div>
-        <div class="status-dot-pill">
-          <span class="dot-amber" id="dot-segformer"></span>
-          <span id="label-segformer">SegFormer MiT-B2</span>
+
+        <div class="model-dropdown" id="dropdown-segformer">
+          <button
+            type="button"
+            class="model-pill-trigger"
+            id="trigger-segformer"
+            aria-haspopup="listbox"
+            aria-expanded="false"
+            title="Semantic Segmentation Model"
+          >
+            <span class="dot-amber" id="dot-segformer"></span>
+            <span class="model-pill-label" id="label-segformer">SegFormer MiT-B2</span>
+            <svg class="model-pill-chevron" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="6 9 12 15 18 9" />
+            </svg>
+          </button>
+          <div class="model-dropdown-menu" id="menu-segformer" role="listbox" aria-label="Semantic Segmentation models"></div>
         </div>
       </div>
     </header>

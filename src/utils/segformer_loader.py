@@ -113,6 +113,8 @@ class SegFormerWrapper:
             if os.path.isdir(weights_path) and TRANSFORMERS_AVAILABLE:
                 self.model = SegformerForSemanticSegmentation.from_pretrained(weights_path)
                 self.model.to(self.device)
+                if self.use_fp16:
+                    self.model.half()
                 self.model.eval()
                 self.is_loaded = True
                 safe_print("[SegFormerLoader] Nap thanh cong SegFormer tu thu muc model.")
@@ -129,6 +131,8 @@ class SegFormerWrapper:
             if isinstance(checkpoint, torch.nn.Module):
                 self.model = checkpoint
                 self.model.to(self.device)
+                if self.use_fp16:
+                    self.model.half()
                 self.model.eval()
                 self.is_loaded = True
                 safe_print("[SegFormerLoader] Nap thanh cong PyTorch nn.Module SegFormer.")
@@ -279,8 +283,8 @@ class SegFormerWrapper:
             return {"drivable": empty, "lane": empty, "lane_core": empty, "raw_pred": None}
 
         try:
-            # Mở khóa độ phân giải 16:9 (768x432 - gấp 2.25 lần điểm ảnh so với 512x288) khớp chuẩn lưới huấn luyện SegFormer-B2
-            input_h, input_w = 432, 768
+            # Độ phân giải cực hạn 16:9 tuyệt đối (1024x576) khớp chuẩn lưới huấn luyện SegFormer B1/B2/B3
+            input_h, input_w = 576, 1024
             resized = cv2.resize(frame_bgr, (input_w, input_h), interpolation=cv2.INTER_LINEAR)
             rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
 
@@ -294,7 +298,7 @@ class SegFormerWrapper:
                 outputs = self.model(tensor)
                 logits = outputs.logits if hasattr(outputs, "logits") else outputs
 
-                # Nội suy Bilinear mượt trên GPU về đúng lưới 16:9 (896x504)
+                # Nội suy Bilinear mượt trên GPU về đúng lưới 16:9 (1024x576)
                 h_mid, w_mid = input_h, input_w
                 upsampled = F.interpolate(
                     logits,
@@ -320,10 +324,10 @@ class SegFormerWrapper:
                 ai_lane_raw = (c2.astype(np.uint8)) * 255
                 ai_lane_raw[:y_cut, :] = 0
 
-                # Lọc bỏ các đốm nhiễu rời rạc siêu nhỏ (< 16 px trên lưới 896x504) bằng LUT vector hóa siêu tốc
+                # Lọc bỏ các đốm nhiễu rời rạc siêu nhỏ (< 20 px trên lưới 1024x576) bằng LUT vector hóa siêu tốc
                 num_lbl, lbl_map, stats, _ = cv2.connectedComponentsWithStats(ai_lane_raw, connectivity=8)
                 if num_lbl > 1:
-                    keep = stats[:, cv2.CC_STAT_AREA] >= 16
+                    keep = stats[:, cv2.CC_STAT_AREA] >= 20
                     keep[0] = False
                     lane_mid = (keep[lbl_map].astype(np.uint8)) * 255
                 else:

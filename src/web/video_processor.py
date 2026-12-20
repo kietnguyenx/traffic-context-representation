@@ -1,7 +1,7 @@
 """
 Module Xử Lý Video Bất Đồng Bộ & Đẩy Luồng Thời Gian Thực (Async Video Processor)
 Kiến trúc 3 luồng Producer - GPU Worker - Async Writer cho FPS tối đa:
-- Reader Thread: Đọc & resize trước khung hình qHD 960x540 (zero I/O wait)
+- Reader Thread: Đọc & resize trước khung hình HD 1280x720 (giữ trọn chi tiết cho YOLO 1088x608)
 - GPU Inference Worker: Chạy YOLOv12-L + SegFormer-B2 + ContextEngine + ADASVisualizer
 - Writer Thread: Ghi nén H.264 MP4 chạy song song để phát lại mượt mà ngay sau khi phân tích xong
 - Binary JPEG WebSocket Stream: Truyền thẳng byte ảnh xuống trình duyệt (không tốn chi phí Base64)
@@ -142,8 +142,9 @@ async def stream_video_analysis(
         return
 
     loop = asyncio.get_running_loop()
-    state.cancel_event.clear()
-    state.is_analyzing = True
+    if state.is_analyzing:
+        state.cancel_event.set()
+    run_id = state.begin_analysis()
 
     input_video_path = state.uploaded_path
     cap = cv2.VideoCapture(input_video_path)
@@ -156,13 +157,13 @@ async def stream_video_analysis(
 
     if total_frames <= 0:
         cap.release()
-        state.is_analyzing = False
+        state.end_analysis(run_id)
         await send_json({"type": "error", "message": "Unable to decode frames from the uploaded video."})
         return
 
-    # Tự động chuẩn hóa kích thước qHD 960x540 (16:9) cho tốc độ cao và nét căng
-    if orig_w > 960 or orig_h > 540:
-        scale = min(960.0 / orig_w, 540.0 / orig_h)
+    # Chuẩn hóa kích thước HD 1280x720 (16:9) để giữ trọn chi tiết đầu vào cho YOLO 1088x608 & SegFormer 896x504
+    if orig_w > 1280 or orig_h > 720:
+        scale = min(1280.0 / orig_w, 720.0 / orig_h)
         target_w = int(round(orig_w * scale / 2.0) * 2)
         target_h = int(round(orig_h * scale / 2.0) * 2)
     else:
@@ -193,19 +194,43 @@ async def stream_video_analysis(
         def _put():
             kind = item[0]
             if kind == "done":
-                # Dọn sạch mọi frame còn tồn đọng để đảm bảo gói 'completed' luôn tới trình duyệt 100%
+                # Giữ lại các gói 'json' chưa gửi, chỉ dọn bỏ các frame ảnh JPEG tồn đọng
+                kept_json = []
                 while not out_stream_queue.empty():
                     try:
-                        out_stream_queue.get_nowait()
+                        old_it = out_stream_queue.get_nowait()
+                        if old_it[0] == "json":
+                            kept_json.append(old_it)
                     except asyncio.QueueEmpty:
                         break
+                for j_it in kept_json[-(out_stream_queue.maxsize - 1):]:
+                    out_stream_queue.put_nowait(j_it)
                 out_stream_queue.put_nowait(item)
                 return
+
             if out_stream_queue.full():
-                try:
-                    out_stream_queue.get_nowait()
-                except asyncio.QueueEmpty:
-                    pass
+                # Ưu tiên loại bỏ frame JPEG cũ nhất để giữ trọn vẹn mọi gói 'json' Telemetry & Context Log
+                kept = []
+                dropped_frame = False
+                while not out_stream_queue.empty():
+                    try:
+                        old_it = out_stream_queue.get_nowait()
+                    except asyncio.QueueEmpty:
+                        break
+                    if not dropped_frame and old_it[0] == "frame":
+                        dropped_frame = True
+                        continue
+                    kept.append(old_it)
+                if not dropped_frame:
+                    if kind == "frame":
+                        for k_it in kept:
+                            out_stream_queue.put_nowait(k_it)
+                        return
+                    elif kept:
+                        kept.pop(0)
+                for k_it in kept:
+                    out_stream_queue.put_nowait(k_it)
+
             try:
                 out_stream_queue.put_nowait(item)
             except asyncio.QueueFull:
@@ -271,6 +296,10 @@ async def stream_video_analysis(
         selected_weather = "Tự động (AI Optical)"
 
         with state.analysis_lock:
+            state.cancel_event.clear()
+            reader_t.start()
+            writer_t.start()
+            encoder_t.start()
             pipeline.reset()
             pipeline.fps = out_fps
             pipeline.engine.fps = out_fps
@@ -299,8 +328,12 @@ async def stream_video_analysis(
                         det_interval=det_step,
                     )
 
-                    if not state.cancel_event.is_set():
-                        writer_queue.put(ann_f)
+                    while not state.cancel_event.is_set():
+                        try:
+                            writer_queue.put(ann_f, timeout=0.2)
+                            break
+                        except queue.Full:
+                            continue
 
                     telemetry_pkt = accumulator.record_frame(log)
 
@@ -330,6 +363,17 @@ async def stream_video_analysis(
 
                     idx += 1
             finally:
+                if state.cancel_event.is_set():
+                    while not raw_queue.empty():
+                        try:
+                            raw_queue.get_nowait()
+                        except queue.Empty:
+                            break
+                    while not writer_queue.empty():
+                        try:
+                            writer_queue.get_nowait()
+                        except queue.Empty:
+                            break
                 writer_queue.put(None)
                 while encode_queue.full():
                     try:
@@ -337,8 +381,16 @@ async def stream_video_analysis(
                     except queue.Empty:
                         break
                 encode_queue.put(None)
+                reader_t.join(timeout=2.0)
 
         if state.cancel_event.is_set():
+            writer_t.join(timeout=3.0)
+            encoder_t.join(timeout=2.0)
+            try:
+                if os.path.exists(out_processed_path):
+                    os.remove(out_processed_path)
+            except OSError:
+                pass
             _enqueue_async(("done", {"type": "cancelled"}))
             return
 
@@ -361,9 +413,6 @@ async def stream_video_analysis(
     writer_t = threading.Thread(target=_writer_thread, daemon=True)
     encoder_t = threading.Thread(target=_encoder_thread, daemon=True)
     worker_t = threading.Thread(target=_inference_worker, daemon=True)
-    reader_t.start()
-    writer_t.start()
-    encoder_t.start()
     worker_t.start()
 
     try:
@@ -379,4 +428,4 @@ async def stream_video_analysis(
     except Exception:
         state.cancel_event.set()
     finally:
-        state.is_analyzing = False
+        state.end_analysis(run_id)

@@ -74,6 +74,168 @@ body {
   white-space: nowrap;
 }
 
+/* HEADER MODEL SELECTOR PILLS (COMPACT ULTRA-CLEAN ENTERPRISE DROPDOWN) */
+.model-dropdown {
+  position: relative;
+  display: inline-flex;
+}
+
+.model-pill-trigger {
+  height: 27px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-pill);
+  padding: 0 9px 0 9px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  outline: none;
+  transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.model-pill-trigger:hover:not(:disabled) {
+  border-color: var(--border-blue);
+  background: var(--bg-hover-blue);
+}
+
+.model-dropdown.is-open .model-pill-trigger,
+.model-pill-trigger:focus-visible {
+  border-color: var(--accent-blue);
+  background: var(--bg-surface);
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.14);
+}
+
+.model-pill-label {
+  letter-spacing: -0.1px;
+}
+
+.model-pill-chevron {
+  color: var(--text-muted);
+  flex-shrink: 0;
+  transition: transform 0.18s ease, color 0.16s ease;
+}
+
+.model-pill-trigger:hover:not(:disabled) .model-pill-chevron,
+.model-dropdown.is-open .model-pill-chevron {
+  color: var(--accent-blue);
+}
+
+.model-dropdown.is-open .model-pill-chevron {
+  transform: rotate(180deg);
+}
+
+.model-dropdown.is-locked .model-pill-trigger {
+  opacity: 0.72;
+  cursor: not-allowed;
+}
+
+.model-dropdown.is-switching .model-pill-trigger {
+  border-color: var(--accent-amber);
+  background: #fffbeb;
+  cursor: wait;
+}
+
+@keyframes pulse-dot {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.85); }
+}
+
+.model-dropdown.is-switching .dot-amber {
+  animation: pulse-dot 0.9s infinite ease-in-out;
+}
+
+/* FLOATING ENTERPRISE DROPDOWN MENU */
+.model-dropdown-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  min-width: 196px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  padding: 4px;
+  box-shadow: 0 10px 26px -6px rgba(15, 23, 42, 0.14), 0 4px 10px -4px rgba(15, 23, 42, 0.06);
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  opacity: 0;
+  transform: translateY(-4px) scale(0.98);
+  pointer-events: none;
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+
+.model-dropdown.is-open .model-dropdown-menu {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  pointer-events: auto;
+}
+
+.model-option-btn {
+  width: 100%;
+  border: none;
+  background: transparent;
+  border-radius: 7px;
+  padding: 7px 9px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.model-option-btn:hover:not(:disabled) {
+  background: var(--bg-hover-blue);
+  color: var(--accent-blue);
+}
+
+.model-option-btn.is-active {
+  background: var(--bg-success-soft);
+  color: var(--accent-green-dark);
+}
+
+.model-option-btn:disabled {
+  color: var(--text-line-num);
+  cursor: not-allowed;
+}
+
+.model-option-badge {
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: var(--radius-pill);
+  letter-spacing: 0.2px;
+}
+
+.model-option-badge.badge-active {
+  background: #d1fae5;
+  color: #047857;
+}
+
+.model-option-badge.badge-ready {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
+.model-option-badge.badge-pending {
+  background: var(--border-subtle);
+  color: var(--text-line-num);
+}
+
 .dot-green {
   width: 6.5px;
   height: 6.5px;

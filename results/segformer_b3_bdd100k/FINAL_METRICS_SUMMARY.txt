@@ -1,0 +1,19 @@
+========================================================================
+SEGFORMER-B3 STAGE-3 ULTRA-MAX CALIBRATED (1024x576, STAGE=3, Bias=(0.3, -2.7)):
+  - Pixel Accuracy  : 97.07%
+  - mIoU (3-class)  : 77.10%
+  - Mean Dice       : 85.21%
+  - Background IoU  : 97.08%
+  - Drivable IoU    : 87.24% (Dice: 93.18%)
+  - Lane IoU        : 46.99% (Dice: 63.93%)
+  - Lane Prec / Rec : 60.34% / 67.98%
+------------------------------------------------------------------------
+SEGFORMER-B3 STAGE-3 ULTRA-MAX + HIGH-SCALE FLIP TTA (1024x576 + Flip + 1152x640):
+  - Pixel Accuracy  : 97.10%
+  - mIoU (3-class)  : 77.31%
+  - Mean Dice       : 85.39%
+  - Drivable IoU    : 87.35% (Dice: 93.25%)
+  - Lane IoU        : 47.48% (Dice: 64.39%)
+  - Lane Prec / Rec : 61.21% / 67.90%
+  - File size       : 180.41 MB (/kaggle/working/FINAL_EXPORT/segformer_b3_best.pth)
+========================================================================

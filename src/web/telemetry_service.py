@@ -110,7 +110,9 @@ def format_context_log_en(raw_log: Dict[str, Any]) -> Dict[str, Any]:
         risk_en = _translate_risk(obj.get("risk_level", "Low"))
         motion_en = _translate_motion(obj.get("motion_state", ""))
 
-        desc_parts = [f"[{obj.get('class', 'Object')} #{obj.get('id', 0)}]", f"Lane: {lane_en}", f"Dist: {dist_en}"]
+        is_rider_obj = bool(obj.get("is_rider", False))
+        display_cls = "Rider" if (obj.get("class") == "Pedestrian" and is_rider_obj) else obj.get("class", "Object")
+        desc_parts = [f"[{display_cls} #{obj.get('id', 0)}]", f"Lane: {lane_en}", f"Dist: {dist_en}"]
         if obj.get("is_cut_in"):
             desc_parts.append("Lane Entering")
         if obj.get("in_drivable"):
@@ -126,6 +128,7 @@ def format_context_log_en(raw_log: Dict[str, Any]) -> Dict[str, Any]:
             "lane_position": lane_en,
             "distance": dist_en,
             "in_drivable": bool(obj.get("in_drivable", False)),
+            "is_rider": is_rider_obj,
             "lane_entering": bool(obj.get("is_cut_in", False)),
             "traffic_light_color": obj.get("traffic_light_color"),
             "relative_ttc": obj.get("ttc"),
@@ -236,20 +239,14 @@ class TripTelemetryAccumulator:
             self.safe_frames += 1
             self.in_caution_streak = False
 
-        # Identify closest ego-lane lead vehicle
-        vehicles = [o for o in cur_objs if o.get("class") == "Vehicle"]
-        lead_veh = None
-        if vehicles:
-            vehicles_sorted = sorted(
-                vehicles,
-                key=lambda v: (
-                    1 if "cung lan" in str(v.get("lane_position", "")).lower() or "ego" in str(v.get("lane_position", "")).lower() else 0,
-                    1 if v.get("in_drivable") else 0,
-                    v.get("bbox", [0, 0, 0, 0])[3],
-                ),
-                reverse=True,
-            )
-            lead_veh = vehicles_sorted[0]
+        # Identify closest ego-lane lead vehicle (strictly inside Ego Lane & Drivable Road, matching HUD Visualizer)
+        ego_vehicles = [
+            o for o in cur_objs
+            if o.get("class") == "Vehicle"
+            and o.get("in_drivable", True)
+            and any(k in str(o.get("lane_position", "")).lower() for k in ("cung lan", "giua", "ego"))
+        ]
+        lead_veh = max(ego_vehicles, key=lambda v: v.get("bbox", [0, 0, 0, 0])[3]) if ego_vehicles else None
 
         lead_id_val = lead_veh.get("id", 1) if lead_veh else None
 
@@ -265,7 +262,7 @@ class TripTelemetryAccumulator:
             )
             ego_speed_val = max(
                 0 if is_emergency else 18,
-                min(48, int(round(16 + gap_val * 0.85 - len(vehicles) * 0.7))),
+                min(48, int(round(16 + gap_val * 0.85 - v_cnt * 0.7))),
             )
 
             if gap_val < self.min_gap:

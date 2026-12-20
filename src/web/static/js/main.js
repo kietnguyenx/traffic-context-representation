@@ -10,9 +10,15 @@ import {
   clearVideoOnServer,
   syncTogglesToServer,
   stopAnalysisOnServer,
+  selectAiModelOnServer,
 } from "./api.js";
 import { AnalysisStreamClient } from "./stream.js";
-import { renderHeaderStatus } from "./ui/header.js";
+import {
+  renderHeaderStatus,
+  initHeaderModelSelectors,
+  setModelSwitchingState,
+  setModelSelectorsLocked,
+} from "./ui/header.js";
 import {
   initUploader,
   setUploaderEmpty,
@@ -64,6 +70,7 @@ function syncLeftLogHeight() {
 
 function setStartButtonState(isRunning) {
   store.isAnalyzing = isRunning;
+  setModelSelectorsLocked(isRunning);
   if (isRunning) {
     btnStart.textContent = "STOP ANALYSIS";
     btnStart.classList.add("is-running");
@@ -96,8 +103,8 @@ function renderStandbyState(isWarning = false) {
       status: "STANDBY",
       message: "Waiting for dashcam video stream input...",
       models: {
-        detector: "YOLOv12-L",
-        segmenter: `SegFormer ${store.models?.segformer?.backbone || "MiT-B2"}`,
+        detector: store.models?.yolo?.name || "YOLOv12-L",
+        segmenter: store.models?.segformer?.backbone || "SegFormer MiT-B2",
       },
       supported_codecs: ["H.264", "MPEG-4", "HEVC"],
     });
@@ -257,12 +264,40 @@ function initToggles() {
   });
 }
 
+async function handleModelChange(task, modelId) {
+  if (store.isAnalyzing) {
+    renderHeaderStatus(store.models);
+    showToast("Stop video analysis before switching AI models.", "warning");
+    return;
+  }
+  setModelSwitchingState(task, true);
+  btnStart.disabled = true;
+  try {
+    const res = await selectAiModelOnServer(task, modelId);
+    if (res.models) {
+      store.models = res.models;
+    }
+    renderHeaderStatus(store.models);
+    if (!store.hasVideo) {
+      renderStandbyState(false);
+    }
+    showToast(res.message || "Switched AI model successfully.", "success");
+  } catch (err) {
+    renderHeaderStatus(store.models);
+    showToast(err.message || "Failed to switch AI model.", "error");
+  } finally {
+    setModelSwitchingState(task, false);
+    btnStart.disabled = false;
+  }
+}
+
 async function bootstrap() {
   initUploader({
     onFileSelected: handleFileSelected,
     onClearClicked: handleClearVideo,
   });
   initToggles();
+  initHeaderModelSelectors({ onModelChange: handleModelChange });
 
   btnStart.addEventListener("click", () => {
     if (store.isAnalyzing) {

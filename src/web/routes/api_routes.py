@@ -28,10 +28,52 @@ class TogglesPayload(BaseModel):
     show_graph: bool = True
 
 
+class ModelSelectPayload(BaseModel):
+    task: str
+    model_id: str
+
+
 @router.get("/status")
 async def get_system_status() -> Dict[str, Any]:
-    """Trả về trạng thái 2 mô hình AI (YOLOv12-L & SegFormer MiT-B2) và video hiện tại"""
+    """Trả về trạng thái 2 mô hình AI, danh mục trọng số khả dụng và video hiện tại"""
     return app_state.get_status_snapshot()
+
+
+@router.get("/models")
+async def list_available_models() -> Dict[str, Any]:
+    """Quét trực tiếp thư mục weights/ và trả về danh mục mô hình YOLO & SegFormer"""
+    if app_state.pipeline is None:
+        raise HTTPException(status_code=503, detail="AI perception pipeline is not ready.")
+    return {"ok": True, "models": app_state.pipeline.get_model_status()}
+
+
+@router.post("/models/select")
+def select_ai_model(payload: ModelSelectPayload) -> Dict[str, Any]:
+    """Đổi nóng mô hình YOLO hoặc SegFormer trên GPU (chạy trong threadpool không chặn event loop, tự động khóa nếu đang phân tích)"""
+    if app_state.pipeline is None:
+        raise HTTPException(status_code=503, detail="AI perception pipeline is not ready.")
+    if app_state.is_analyzing:
+        raise HTTPException(status_code=409, detail="Stop the active analysis before switching AI models.")
+
+    task = payload.task.strip().lower()
+    if task not in ("yolo", "segformer"):
+        raise HTTPException(status_code=400, detail="Invalid task; expected 'yolo' or 'segformer'.")
+
+    acquired = app_state.analysis_lock.acquire(timeout=5.0)
+    if not acquired:
+        raise HTTPException(status_code=409, detail="GPU pipeline is busy; please try again.")
+    try:
+        if app_state.is_analyzing:
+            raise HTTPException(status_code=409, detail="Stop the active analysis before switching AI models.")
+        if task == "yolo":
+            ok, msg = app_state.pipeline.switch_yolo_model(payload.model_id)
+        else:
+            ok, msg = app_state.pipeline.switch_segformer_model(payload.model_id)
+        if not ok:
+            raise HTTPException(status_code=400, detail=msg)
+        return {"ok": True, "message": msg, "models": app_state.pipeline.get_model_status()}
+    finally:
+        app_state.analysis_lock.release()
 
 
 @router.post("/toggles")

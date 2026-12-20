@@ -11,24 +11,26 @@ Hệ thống nhận thức đa nhiệm (**Multi-Task Perception**) và biểu di
 Hệ thống vận hành theo kiến trúc **Decoupled Multi-Task Perception** kết hợp điều phối đan xen khung hình (**Interleaved Frame Scheduling**) và luồng xử lý bất đồng bộ 3 luồng (**Async Reader / GPU Inference / H.264 Writer + Binary WebSocket**):
 
 ```text
-Dashcam Video Stream (FullHD / 4K)
+Dashcam Video Stream (FullHD / 4K → 1280×720 HD)
        │
-       ├──► [YOLOv12-L + ByteTrack (FP16)] ──► Bounding Boxes, Class ID, Track ID
+       ├──► [YOLOv12-L / YOLO26-L + ByteTrack (1088×608 FP16)] ──► Bounding Boxes, Class ID, Track ID
        │        (Vehicle, Pedestrian, Traffic Light + HSV Signal State)
        │
-       ├──► [SegFormer-B2 (MiT-B2, FP16)]  ──► Drivable Area Mask & Lane Marking Mask
+       ├──► [SegFormer MiT-B1 / B2 / B3 (1024×576 FP16)]       ──► Drivable Area Mask & Lane Marking Mask
        │
-       ├──► [Optical Environment Sensor]   ──► Weather, Lighting & Lens Clarity
+       ├──► [Optical Environment Sensor]                       ──► Weather, Lighting & Lens Clarity
        │
        ▼
 [Spatio-Temporal Traffic Context Engine]
   • Ground-Contact Lane Localization (Ego / Left / Right / Off-Road)
+  • Rider-on-Vehicle Separation & Multi-Traffic-Light Priority Arbitration
   • Drivable Corridor Verification & EMA Trajectory Smoothing
   • Relative Distance (Near / Mid / Far) & Smoothed Relative TTC
   • Multi-Level Risk Assessment & Safety Alerts (FCW / PCW / Signal / Weather)
        │
        ▼
 [FastAPI + Binary WebSocket Dashboard (Port 8501)]
+  • Live 5-Model Hot-Swap Selector (DET: YOLOv12-L / YOLO26-L | SEG: MiT-B1 / B2 / B3)
   • 4-Color Semantic HUD Video Stream + Exported Annotated MP4
   • Real-Time Telemetry Gauges & Structured English Context JSON Inspector
 ```
@@ -37,45 +39,53 @@ Dashcam Video Stream (FullHD / 4K)
 
 ## 2. Kết Quả Thực Nghiệm (Quantitative Benchmarks)
 
-### 2.1. Phát hiện đối tượng — `YOLOv12-Large`
-- **Tập dữ liệu huấn luyện:** Hợp nhất **BDD100K** + **nuScenes** + **MS COCO 2017 (*Traffic Subset*)**, chuẩn hóa đồng nhất về 3 lớp mục tiêu (`0: Vehicle`, `1: Pedestrian`, `2: Traffic Light`).
-- **Tập kiểm định (Validation):** **10,000+ khung hình chuẩn** từ tập Validation chính thức của **BDD100K + nuScenes**.
+### 2.1. Phát hiện đối tượng — So sánh `YOLOv12-L` vs `YOLO26-L` (`1088px`, 3 bộ dữ liệu)
+- **Tập dữ liệu huấn luyện (công bằng tuyệt đối):** Hợp nhất **BDD100K (`/100k/`)** + **nuScenes** + **MS-COCO 2017 (*Street Traffic Subset*)**, chuẩn hóa đồng nhất về 3 lớp mục tiêu (`0: Vehicle`, `1: Pedestrian`, `2: Traffic Light`).
+- **Tập kiểm định (Validation):** **10,058 khung hình chuẩn** từ tập Validation chính thức của **BDD100K + nuScenes**.
 
-| Giai đoạn huấn luyện | Cấu hình chính | Precision | Recall | mAP@50 | mAP@50:95 |
-| :--- | :--- | :---: | :---: | :---: | :---: |
-| **Stage 1** | Joint Fine-tuning (`800px`) | `74.10%` | `59.37%` | `65.84%` | `32.72%` |
-| **Stage 2** | Full `/100k/` Priority + `2× Moto` (`800/960px`) | `77.70%` | `65.81%` | `72.57%` | `37.57%` |
-| **Stage 3** | High-Res `960px` + Traffic Light Booster | `78.28%` | `67.01%` | `74.15%` | `38.66%` |
-| **Stage 4 (Final)** | **HD No-Mosaic Polish (`1088px`, `51.15 MB`)** | **`78.31%`** | **`67.61%`** | **`74.54%`** | **`38.97%`** |
+| Mô hình (`1088px`, 3 Data) | Tham số / Dung lượng | Precision | Recall | **mAP@50 (Peak)** | **mAP@50 (Native `1088`)** | **mAP@50–95** | Vehicle AP@50 | Pedestrian AP@50 | TrafficLight AP@50 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **YOLOv12-L** *(Stage 4)* | `26.39M` / `51.15 MB` | `78.31%` | `67.61%` | **`74.54%`** | `74.41%` | `38.97%` | `83.60%` | `69.36%` | `70.28%` |
+| **YOLO26-L** *(Stage 3, NMS-free)* | `26.18M` / `50.62 MB` | **`79.48%`** | **`71.83%`** | **`77.88%`** | **`77.74%`** | **`41.65%`** | **`85.41%`** | **`75.04%`** | **`72.77%`** |
+| **Chênh lệch (`Δ`)** | `-0.21M` / `-0.53 MB` | **`+1.17%`** | **`+4.22%`** | **`+3.34%`** | **`+3.33%`** | **`+2.68%`** | **`+1.81%`** | **`+5.68%`** | **`+2.49%`** |
 
-- **Độ chính xác chi tiết từng lớp (`AP@50`):** `Vehicle`: **`83.60%`** | `Traffic Light`: **`70.28%`** | `Pedestrian`: **`69.36%`**.
-- **Lưu ý cấu hình triển khai thời gian thực:** Bảng trên đo độ chính xác đỉnh ngoại tuyến (*Offline Peak*) tại `1088px`; khi triển khai trực tuyến trên Web Dashboard, hệ thống suy luận ở lưới `832×480` FP16 (`conf=0.18`, `iou=0.62`) kết hợp `ByteTrack` để cân bằng tối ưu giữa độ chính xác và tốc độ thời gian thực.
+- **Triển khai trên Web Dashboard:** Suy luận trực tiếp ở độ phân giải cao **`1088×608` FP16** kết hợp `ByteTrack` (hỗ trợ đổi nóng giữa `YOLOv12-L` và `YOLO26-L`).
 
 <p align="center">
-  <img src="results/yolo12l_joint_bdd_nuscenes/results.png" width="56%" alt="YOLOv12-L Training Curves" />
-  <img src="results/yolo12l_joint_bdd_nuscenes/BoxPR_curve.png" width="41%" alt="YOLOv12-L PR Curve" />
+  <img src="results/yolo12l_joint_bdd_nuscenes/results.png" width="48%" alt="YOLOv12-L Training Curves" />
+  <img src="results/yolo26l_joint_bdd_nuscenes_coco/results.svg" width="48%" alt="YOLO26-L Training Curves" />
 </p>
 
 ---
 
-### 2.2. Phân đoạn ngữ nghĩa — `SegFormer-B2 (MiT-B2)`
-- **Tập dữ liệu huấn luyện:** **70,000 ảnh BDD100K** (khởi tạo từ trọng số `Cityscapes 1024×1024`, tối ưu bằng hàm mất mát kết hợp **Asymmetric Tversky + Lovász-Softmax IoU + Weighted Cross-Entropy + Model EMA** và hiệu chuẩn ngưỡng **Bayes Classifier-Bias Calibration**).
-- **Tập kiểm định (Validation):** **2,000 ảnh BDD100K Validation** (mặt nạ vạch kẻ đường sử dụng `lane_dilate=2` để chuẩn hóa độ mảnh 1–2 px của nhãn gốc; hiệu chuẩn thiên vị đầu phân lớp *Classifier-Bias Calibration* cải thiện mIoU đơn tỷ lệ từ `75.05%` lên `76.30%`; khi triển khai Web thời gian thực chạy ở `768×432` FP16 không TTA):
+### 2.2. Phân đoạn ngữ nghĩa — So sánh `SegFormer MiT-B1 / B2 / B3` (`1024×576`, `STRICT PNG-MODE`)
+- **Tập dữ liệu huấn luyện:** **70,000 ảnh BDD100K PNG chuẩn** (`sarthak0156/bdd100k-unified-yolop`), khởi tạo từ `Cityscapes 1024×1024`, huấn luyện Native DDP `2×T4` ở đúng chuẩn tỉ lệ vàng `16:9` **`1024×576`** với **Native-HD Multi-Scale Crop + Boundary-Boosted CE + Asymmetric Tversky + Full-Resolution Per-Image Lovász-Softmax + Differential Layer-wise AdamW + Model EMA + 2D Bayes Bias Calibration**.
+- **Tập kiểm định (Validation):** **2,000 ảnh BDD100K PNG Validation cố định (`seed=42`)**, `lane_dilate=2` đồng nhất 100% giữa Train và Val:
 
-| Giai đoạn huấn luyện | Độ phân giải | Pixel Acc (PA) | Drivable IoU / Dice | Lane IoU / Dice | Mean IoU (`mIoU`) | Mean Dice |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Stage 1** | `768×432` | `95.81%` | `83.33% / 90.91%` | `40.21% / 57.36%` | `73.23%` | `82.10%` |
-| **Stage 2** | `896×504` | `96.34%` | `85.50% / 92.18%` | `40.91% / 58.06%` | `74.37%` | `82.86%` |
-| **Stage 3 (Single-Scale)** | `960×544` | **`96.84%`** | **`86.58% / 92.81%`** | **`45.34% / 62.40%`** | **`76.30%`** | **`84.56%`** |
-| **Stage 3 (+ Multi-Scale TTA)** | `960×544` | **`96.89%`** | **`86.74% / 92.90%`** | **`45.98% / 62.99%`** | **`76.58%`** | **`84.79%`** |
+| Mô hình (`1024×576` PNG) | Tham số / Dung lượng | Pixel Acc | **mIoU (Single)** | **mIoU (+TTA)** | Mean Dice | **Drivable IoU** | **Lane IoU** | **Lane Prec / Rec** |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **SegFormer-B1** *(Stage 3)* | `13.7M` / `52.3 MB` | `96.86%` | **`75.92%`** | **`76.15%`** | `84.24%` | `86.32%` | `44.55%` | `57.70% / 66.14%` |
+| **SegFormer-B2** *(Stage 4)* | `27.4M` / `104.5 MB` | `97.05%` | **`76.90%`** | **`77.09%`** | `85.03%` | `87.18%` | `46.43%` | `59.60% / 67.76%` |
+| **SegFormer-B3** *(Stage 3)* | `47.3M` / `180.4 MB` | `97.07%` | **`77.10%`** | **`77.31%`** | `85.21%` | `87.24%` | `46.99%` | `60.34% / 67.98%` |
 
 <p align="center">
-  <img src="results/segformer_b2_bdd100k/training_curves.png" width="95%" alt="SegFormer-B2 Training Curves" />
+  <img src="results/segformer_b2_bdd100k/training_curves.png" width="95%" alt="SegFormer-B2 1024x576 Training Curves" />
 </p>
+
+### 2.3. So sánh 6 Tổ hợp Hệ thống (`DET 1088×608` + `SEG 1024×576` trên `RTX 4050 6 GB` FP16)
+
+| Tổ hợp Hệ thống | Tổng Tham số / Trọng lượng | **mAP@50 (DET)** | **mIoU Single / +TTA (SEG)** | VRAM Đỉnh (`RTX 4050`) | Độ trễ Suy luận Kép (ms) | Định vị Cấu hình |
+| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| **YOLOv12-L + SegFormer-B1** | `40.1M` / `103.4 MB` | `74.54%` | `75.92% / 76.15%` | `510 MB` | `115.3 ms` | Baseline Nhẹ / Nhanh |
+| **YOLOv12-L + SegFormer-B2** | `53.8M` / `155.6 MB` | `74.54%` | `76.90% / 77.09%` | `1,294 MB` | `156.7 ms` | Baseline Cân bằng |
+| **YOLOv12-L + SegFormer-B3** | `73.7M` / `231.6 MB` | `74.54%` | `77.10% / 77.31%` | `1,332 MB` | `178.1 ms` | Baseline Phân đoạn cao |
+| **YOLO26-L + SegFormer-B1** | `39.9M` / `102.9 MB` | **`77.88%`** | `75.92% / 76.15%` | `558 MB` | **`108.3 ms`** | Tối ưu Tốc độ + DET mạnh |
+| **YOLO26-L + SegFormer-B2** | `53.6M` / `155.1 MB` | **`77.88%`** | `76.90% / 77.09%` | `1,340 MB` | `154.4 ms` | **Cân bằng Tối ưu (Khuyên dùng)** |
+| **YOLO26-L + SegFormer-B3** | `73.5M` / `231.0 MB` | **`77.88%`** | **`77.10% / 77.31%`** | `1,326 MB` | `176.8 ms` | **Độ chính xác Cực đại (Ultra-Max)** |
 
 ---
 
-### 2.3. Biểu diễn ngữ cảnh & Hiệu năng thời gian thực — `Traffic Context Engine`
+### 2.4. Biểu diễn ngữ cảnh & Hiệu năng thời gian thực — `Traffic Context Engine`
 - **Tập kiểm thử thực tế:** **11 video hành trình FullHD / 2K / 4K** (`1,650 khung hình`), bao phủ đủ 4 trạng thái thời tiết/ánh sáng thực tế (*Nắng ráo, Mưa bão / Đường ướt, Sương mù / Kính mờ, Ban đêm*), chạy End-to-End trên **NVIDIA GeForce RTX 4050 Laptop GPU (6 GB VRAM, FP16)** ở chế độ đan xen (`det_interval=2, seg_interval=6`):
 
 | Thành phần trong Pipeline | Độ trễ TB phân bổ (ms/frame) | Ghi chú thực thi & suy luận đơn lẻ |
@@ -103,8 +113,11 @@ traffic-context-representation/
 ├── docker-compose.yml                  # Cấu hình triển khai nhanh bằng Docker Compose
 ├── README.md                           # Tài liệu kỹ thuật tổng quan dự án
 ├── results/                            # Bảng số liệu CSV, cấu hình & biểu đồ thực nghiệm
-│   ├── yolo12l_joint_bdd_nuscenes/     # Kết quả huấn luyện & PR/F1/Confusion Matrix YOLOv12-L
-│   ├── segformer_b2_bdd100k/           # Kết quả huấn luyện & đường cong hội tụ SegFormer-B2
+│   ├── yolo12l_joint_bdd_nuscenes/     # Kết quả huấn luyện & biểu đồ YOLOv12-L (1088px)
+│   ├── yolo26l_joint_bdd_nuscenes_coco/# Kết quả huấn luyện & biểu đồ YOLO26-L (1088px, 3 Data)
+│   ├── segformer_b1_bdd100k/           # Kết quả huấn luyện & biểu đồ SegFormer-B1 (1024×576)
+│   ├── segformer_b2_bdd100k/           # Kết quả huấn luyện & biểu đồ SegFormer-B2 (1024×576)
+│   ├── segformer_b3_bdd100k/           # Kết quả huấn luyện & biểu đồ SegFormer-B3 (1024×576)
 │   └── context_representation/         # Kết quả đo độ trễ & phân bố ngữ cảnh trên 11 video thực tế
 ├── weights/                            # Thư mục đặt trọng số mô hình (.pt / .pth)
 │   └── README.md                       # Thông tin chi tiết Model Zoo & hướng dẫn đặt weight
@@ -138,9 +151,9 @@ traffic-context-representation/
 
 ### 4.1. Yêu cầu hệ thống
 - **Python:** `3.10+` (khuyến nghị chạy cùng GPU NVIDIA hỗ trợ CUDA để đạt tốc độ thời gian thực `~26–30 FPS`).
-- Đặt 2 tệp trọng số đã huấn luyện vào thư mục `weights/`:
-  - `weights/yolo_best.pt` (`YOLOv12-L`, `51.15 MB`)
-  - `weights/segformer_best.pth` (`SegFormer-B2`, `104.48 MB`)
+- Đặt các tệp trọng số đã huấn luyện vào thư mục `weights/` (xem chi tiết tại [`weights/README.md`](weights/README.md)):
+  - `weights/yolo_best.pt` (`YOLOv12-L`, `51.15 MB`) & `weights/yolo26l_best.pt` (`YOLO26-L`, `50.62 MB`)
+  - `weights/segformer_b1_best.pth` (`SegFormer-B1`, `52.26 MB`), `weights/segformer_best.pth` (`SegFormer-B2`, `104.48 MB`) & `weights/segformer_b3_best.pth` (`SegFormer-B3`, `180.41 MB`)
 
 ### 4.2. Cài đặt môi trường
 ```powershell
