@@ -215,7 +215,7 @@ def benchmark_videos(video_paths, out_dir, max_frames_per_video=150):
     # Append OVERALL AVERAGE row
     avg_row = {
         "video_name": "OVERALL_AVERAGE",
-        "resolution": "Multi (1080p/4K -> 960x540)",
+        "resolution": "Multi (1080p/4K -> 1280x720)",
         "frames_tested": sum(r["frames_tested"] for r in summary_rows),
         "detected_weather": "Auto (Optical)",
         "avg_vehicles": round(float(np.mean([r["avg_vehicles"] for r in summary_rows])), 2),
@@ -260,14 +260,14 @@ def benchmark_videos(video_paths, out_dir, max_frames_per_video=150):
             ok_a, raw_a = cap_a.read()
             if not ok_a:
                 break
-            fr_a = cv2.resize(raw_a, (960, 540), interpolation=cv2.INTER_LINEAR)
+            fr_a = cv2.resize(raw_a, (1280, 720), interpolation=cv2.INTER_LINEAR)
             td1 = time.perf_counter()
             ta0 = time.perf_counter()
             dets_a = pipeline._detect_and_track(fr_a, fi, det_interval=1)
             masks_a = pipeline._segment_scene(fr_a, frame_idx=fi, seg_interval=1)
             log_with = pipeline.engine.process_frame(
                 detections=dets_a, masks=masks_a, weather_label="Tự động (AI Optical)",
-                frame_idx=fi, frame_shape=(540, 960), raw_frame=fr_a, is_fresh_detection=True,
+                frame_idx=fi, frame_shape=(720, 1280), raw_frame=fr_a, is_fresh_detection=True,
             )
             _ = pipeline.draw_hud_visuals(frame=fr_a, detections=dets_a, masks=masks_a, context_log=log_with)
             ta1 = time.perf_counter()
@@ -281,7 +281,7 @@ def benchmark_videos(video_paths, out_dir, max_frames_per_video=150):
                     bx1, by1, bx2, by2 = o_w["bbox"]
                     bc = ((bx1 + bx2) / 2.0, float(by2))
                     lane_no_seg = pipeline.engine.determine_lane_position(
-                        bc, None, drivable_mask=None, bbox=o_w["bbox"], frame_shape=(540, 960)
+                        bc, None, drivable_mask=None, bbox=o_w["bbox"], frame_shape=(720, 1280)
                     ).value
                     if lane_no_seg != o_w["lane_position"]:
                         ablation_lane_changed += 1
@@ -319,19 +319,23 @@ def benchmark_videos(video_paths, out_dir, max_frames_per_video=150):
         weathers_dist[w_k] = weathers_dist.get(w_k, 0) + 1
     weather_summary_str = " | ".join(f"{k}: {v} video(s)" for k, v in weathers_dist.items())
 
+    m_status = pipeline.get_model_status()
+    yolo_active_name = m_status.get("yolo", {}).get("name", "YOLO26-L")
+    seg_active_name = m_status.get("segformer", {}).get("backbone", "SegFormer-B2 (MiT-B2)")
+
     txt_content = (
         "========================================================================\n"
         "TRAFFIC CONTEXT REPRESENTATION - REAL-VIDEO BENCHMARK SUMMARY\n"
         "========================================================================\n"
-        f"Videos Evaluated      : {len(summary_rows)} real dashcam videos ({avg_row['frames_tested']} frames total)\n"
-        f"Models Active         : YOLOv12-L (Stage 4, 832x480 FP16) + SegFormer-B2 (Stage 3, 768x432 FP16)\n"
+        f"Videos Evaluated      : {len(summary_rows)} real dashcam videos ({avg_row['frames_tested']} frames total @ 1280x720 HD)\n"
+        f"Models Active         : {yolo_active_name} (1088x608 FP16) + {seg_active_name} (1024x576 FP16)\n"
         f"Scheduling Mode       : Interleaved (det_interval=2, seg_interval=6)\n"
         f"Weather Conditions    : {weather_summary_str}\n"
         "------------------------------------------------------------------------\n"
         "1. END-TO-END LATENCY BREAKDOWN (Interleaved Amortized vs True Per-Inference):\n"
         f"  - Video Decode + Resize : {avg_row['decode_ms']:.2f} ms\n"
-        f"  - YOLOv12-L + ByteTrack : {avg_row['yolo_ms']:.2f} ms amortized ({avg_row['yolo_per_inf_ms']:.2f} ms / single inference)\n"
-        f"  - SegFormer-B2 (MiT-B2) : {avg_row['segformer_ms']:.2f} ms amortized ({avg_row['seg_per_inf_ms']:.2f} ms / single inference)\n"
+        f"  - {yolo_active_name:9s} + ByteTrack : {avg_row['yolo_ms']:.2f} ms amortized ({avg_row['yolo_per_inf_ms']:.2f} ms / single inference)\n"
+        f"  - {seg_active_name:21s} : {avg_row['segformer_ms']:.2f} ms amortized ({avg_row['seg_per_inf_ms']:.2f} ms / single inference)\n"
         f"  - Context Engine        : {avg_row['context_engine_ms']:.3f} ms ({ctx_share:.2f}% of compute latency)\n"
         f"  - HUD Visualizer        : {avg_row['visualizer_ms']:.2f} ms\n"
         f"  - Compute End-to-End    : {avg_row['total_ms']:.2f} ms avg | p50={avg_row['p50_ms']:.2f} ms | p95={avg_row['p95_ms']:.2f} ms ({avg_row['end_to_end_fps']:.1f} FPS)\n"
@@ -360,7 +364,8 @@ def benchmark_videos(video_paths, out_dir, max_frames_per_video=150):
     labels = [f"V{i+1}" for i in range(len(summary_rows))]
 
     # Panel 1: Latency Breakdown (Avg)
-    comps = ["YOLOv12-L\n+ByteTrack", "SegFormer-B2", "Context\nEngine", "HUD\nVisualizer"]
+    seg_short = seg_active_name.split(" ")[0]
+    comps = [f"{yolo_active_name}\n+ByteTrack", seg_short, "Context\nEngine", "HUD\nVisualizer"]
     vals = [avg_row["yolo_ms"], avg_row["segformer_ms"], avg_row["context_engine_ms"], avg_row["visualizer_ms"]]
     colors = ["#2563eb", "#7c3aed", "#10b981", "#f59e0b"]
     bars = axes[0].bar(comps, vals, color=colors, width=0.58)

@@ -68,17 +68,16 @@ NUSCENES_DET_MAPPING = {
 }
 
 # =======================
-# 2. QUY CHUẨN SEGMENTATION (Phân đoạn ngữ nghĩa)
+# 2. QUY CHUẨN SEGMENTATION (Phân đoạn ngữ nghĩa 3 lớp đồng nhất B1/B2/B3)
 # =======================
 TARGET_SEGMENTATION_CLASSES = {
-    "background": 0,            # Vùng nền, vỉa hè, bầu trời, cây cối
-    "drivable_direct": 1,       # Làn đường trực tiếp đang lưu thông
-    "drivable_alternative": 2,  # Làn đường chuyển hướng / chiều đối diện
-    "lane_marking": 3           # Vạch kẻ sơn phân làn
+    "background": 0,      # Vùng nền, vỉa hè, bầu trời, cây cối, công trình
+    "drivable_area": 1,   # Vùng mặt đường xe chạy (gộp đồng nhất Direct & Alternative Road)
+    "lane_marking": 2     # Vạch kẻ sơn phân làn đường
 }
 
 # Danh sách tên nhãn theo đúng thứ tự của các ID nhãn chuẩn hóa
-SEGMENTATION_CLASS_NAMES = ["background", "drivable_direct", "drivable_alternative", "lane_marking"]
+SEGMENTATION_CLASS_NAMES = ["background", "drivable_area", "lane_marking"]
 
 # Ánh xạ ngược từ ID nhãn chuẩn hóa sang tên nhãn ({Tên: ID} thành {ID: Tên})
 ID_TO_SEGMENTATION_CLASS = {}
@@ -88,9 +87,8 @@ for class_name, class_id in TARGET_SEGMENTATION_CLASSES.items():
 # Bảng màu đại diện cho các nhãn phân đoạn (RGB)
 SEG_COLOR_MAPPING = {
     0: [0, 0, 0],          # background: đen
-    1: [46, 204, 113],     # drivable_direct: xanh ngọc lục bảo
-    2: [52, 152, 219],     # drivable_alternative: xanh dương
-    3: [255, 238, 0]       # lane_marking: neon cyan/vàng sáng
+    1: [46, 205, 95],      # drivable_area: xanh ngọc lục bảo (Emerald Green)
+    2: [220, 248, 255]     # lane_marking: xanh băng sáng (Ice-White Cyan)
 }
 
 def map_bdd_detection(category_name: str):
